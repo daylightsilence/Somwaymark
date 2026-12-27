@@ -3,7 +3,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include "som.h"
+#include <memory>
+#include "module.h"
 
 class Host {
 public:
@@ -24,7 +25,8 @@ public:
     std::vector<uint16_t> picture;           // RGB565, tightly packed
     int width = 0, height = 0;
     std::vector<int16_t> sound;              // stereo, for the last run()
-    som::Game game;
+    GameModule& game() { return *game_; }
+    bool supported() const { return supported_; }
     // libretro callbacks
     void video(const void* data, unsigned w, unsigned h, size_t pitch);
     bool environment(unsigned cmd, void* data);
@@ -34,4 +36,6 @@ private:
     bool loaded_ = false, inited_ = false;
     double rate_ = 32040, fps_ = 60.0988;
     std::vector<uint8_t> rom_;
+    std::unique_ptr<GameModule> game_;
+    bool supported_ = false;
 };

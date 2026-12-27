@@ -47,27 +47,30 @@ FN(void, setSram)(JNIEnv* e, jclass, jbyteArray a) { auto v = vec(e, a); H().set
 FN(void, reset)(JNIEnv*, jclass) { H().resetGame(); }
 FN(void, unload)(JNIEnv*, jclass) { H().unload(); }
 
-FN(jboolean, supported)(JNIEnv*, jclass) { return H().game.supported(); }
+FN(jboolean, supported)(JNIEnv*, jclass) { return H().supported(); }
 FN(void, settings)(JNIEnv*, jclass, jboolean gauge, jint exp, jboolean story, jboolean side) {
-    auto& s = H().game.settings;
+    auto& s = H().game().settings;
     s.fullGauge = gauge; s.expMultiplier = exp; s.story = story; s.side = side;
 }
-FN(jboolean, addGold)(JNIEnv*, jclass, jint n) { auto* r = H().wram(); return r && H().game.addGold(r, n); }
-FN(jboolean, addExp)(JNIEnv*, jclass, jint n) { auto* r = H().wram(); return r && H().game.addExp(r, n); }
-FN(jstring, status)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game.status().c_str()); }
-FN(jstring, debug)(JNIEnv* e, jclass) { auto* r = H().wram(); return e->NewStringUTF(r ? H().game.debugInfo(r).c_str() : ""); }
-FN(jint, step)(JNIEnv*, jclass) { return H().game.beat(); }
-FN(jint, stepCount)(JNIEnv*, jclass) { return H().game.beatCount(); }
-FN(jstring, stepTitle)(JNIEnv* e, jclass, jint i) { return e->NewStringUTF(H().game.beatTitle(i).c_str()); }
+FN(jboolean, addGold)(JNIEnv*, jclass, jint n) { auto* r = H().wram(); return r && H().game().addGold(r, n); }
+FN(jboolean, addExp)(JNIEnv*, jclass, jint n) { auto* r = H().wram(); return r && H().game().addExp(r, n); }
+FN(jstring, status)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().status().c_str()); }
+FN(jstring, debug)(JNIEnv* e, jclass) { auto* r = H().wram(); return e->NewStringUTF(r ? H().game().debugInfo(r).c_str() : ""); }
+FN(jstring, gameName)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().name()); }
+FN(jstring, gaugeName)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().gaugeName()); }
+FN(jstring, expNote)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().expNote()); }
+FN(jint, step)(JNIEnv*, jclass) { return H().game().beat(); }
+FN(jint, stepCount)(JNIEnv*, jclass) { return H().game().beatCount(); }
+FN(jstring, stepTitle)(JNIEnv* e, jclass, jint i) { return e->NewStringUTF(H().game().beatTitle(i).c_str()); }
 FN(void, setStep)(JNIEnv*, jclass, jint i) {
-    H().game.setBeat(i);
-    if (i < 0) if (auto* r = H().wram()) H().game.refreshBeat(r);
+    H().game().setBeat(i);
+    if (i < 0) if (auto* r = H().wram()) H().game().refreshBeat(r);
 }
-FN(jboolean, pin)(JNIEnv*, jclass) { auto* r = H().wram(); return r && H().game.pinHere(r); }
-FN(void, clearPin)(JNIEnv*, jclass) { H().game.clearPin(); }
-FN(jstring, pins)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game.pins().c_str()); }
+FN(jboolean, pin)(JNIEnv*, jclass) { auto* r = H().wram(); return r && H().game().pinHere(r); }
+FN(void, clearPin)(JNIEnv*, jclass) { H().game().clearPin(); }
+FN(jstring, pins)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().pins().c_str()); }
 FN(void, loadPins)(JNIEnv* e, jclass, jstring s) {
     const char* p = e->GetStringUTFChars(s, nullptr);
-    H().game.loadPins(p);
+    H().game().loadPins(p);
     e->ReleaseStringUTFChars(s, p);
 }

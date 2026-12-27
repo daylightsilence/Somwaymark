@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "module.h"
 
 namespace som {
 
@@ -74,35 +75,31 @@ struct Route {
     std::vector<int> flyCells;   // world cells to land in when Flammie is the way
 };
 
-struct Settings {
-    bool fullGauge = false;
-    int expMultiplier = 1;
-    bool story = true, side = true;
-};
-
-class Game {
+class Game : public GameModule {
 public:
-    ~Game();
-    bool init(const uint8_t* rom, size_t size);
+    ~Game() override;
+    bool init(const uint8_t* rom, size_t size) override;
+    const char* name() const override { return "Secret of Mana"; }
+    const char* gaugeName() const override { return "Every attack at 100%"; }
+    const char* expNote() const override { return "Level ups arrive after the next enemy you defeat."; }
     bool supported() const { return rom_.valid(); }
-    void frame(uint8_t* wram);                                 // once per emulated frame, before drawing
-    void draw(uint16_t* fb, int w, int h, int pitchPixels);    // RGB565
-    void reset();                                              // after loading a state
-    bool addGold(uint8_t* wram, int amount);
-    bool addExp(uint8_t* wram, int amount);
-    std::string status();                                      // objective text for the UI
-    std::string debugInfo(const uint8_t* wram);
-    int beat() const { return beatShown_; }
-    void setBeat(int index);                                   // -1 = automatic
-    void refreshBeat(const uint8_t* wram) { if (rom_.valid()) beatShown_ = currentBeat(wram); }
+    void frame(uint8_t* wram) override;                                 // once per emulated frame, before drawing
+    void draw(uint16_t* fb, int w, int h, int pitchPixels) override;    // RGB565
+    void reset() override;                                              // after loading a state
+    bool addGold(uint8_t* wram, int amount) override;
+    bool addExp(uint8_t* wram, int amount) override;
+    std::string status() override;                                      // objective text for the UI
+    std::string debugInfo(const uint8_t* wram) override;
+    int beat() const override { return beatShown_; }
+    void setBeat(int index) override;                                   // -1 = automatic
+    void refreshBeat(const uint8_t* wram) override { if (rom_.valid()) beatShown_ = currentBeat(wram); }
     bool automatic() const { return forced_ < 0; }
-    std::string beatTitle(int index) const;
-    int beatCount() const;
-    bool pinHere(const uint8_t* wram);                         // correct the current step's marker
-    void clearPin();
-    std::string pins();
-    void loadPins(const std::string& text);
-    Settings settings;
+    std::string beatTitle(int index) const override;
+    int beatCount() const override;
+    bool pinHere(const uint8_t* wram) override;                         // correct the current step's marker
+    void clearPin() override;
+    std::string pins() override;
+    void loadPins(const std::string& text) override;
 
     // exposed for tests
     int currentBeat(const uint8_t* wram) const;
@@ -113,7 +110,7 @@ public:
 private:
     struct Marker { bool on = false; int x = 0, y = 0, layer = 0, event = -1; bool chest = false; };
     struct Shot { Pos from; MapGrid live; Pos saved; Flags flags; Goal story; std::vector<Goal> sides;
-                  bool wantStory, wantSide, flammie; Pos pin; bool hasPin; };
+                  bool wantStory, wantSide, flammie, air = false; Pos pin; bool hasPin; };
     struct Result { Route story, side; std::string sideTitle; };
 
     Goal goalFor(int beat, const Flags& f) const;
@@ -122,7 +119,6 @@ private:
     void startSearch(const uint8_t* wram, const Pos& p);
     void work(std::shared_ptr<Shot> s, uint32_t ticket);
     static MapGrid liveGrid(const uint8_t* wram, int base, int entry);
-    void drawMark(uint16_t* fb, int w, int h, int pitch, float sx, float sy, uint32_t rgb, float scale) const;
 
     Rom rom_;
     int forced_ = -1, beatShown_ = 0;
@@ -144,6 +140,9 @@ private:
     int camX_ = 0, camY_ = 0, cam2X_ = 0, cam2Y_ = 0, mapW_ = 0, mapH_ = 0;
     float arrowX_ = 0, arrowY_ = 0, sideArrowX_ = 0, sideArrowY_ = 0;
     bool arrow_ = false, sideArrow_ = false;
+    int flightX_ = 0, flightY_ = 0;
+    bool flatMap_ = false;                             // the world map opened with Start in flight
+    float mapX_ = 0, mapY_ = 0, sideMapX_ = 0, sideMapY_ = 0;
     Marker story_;
     std::vector<Marker> sides_;
     bool flammieOwned_ = false;

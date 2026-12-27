@@ -103,8 +103,8 @@ public final class GameActivity extends Activity implements PadView.Listener {
             prefs.edit().putBoolean("backHint", true).apply();
             Toast.makeText(this, "Press Back to open the menu", Toast.LENGTH_LONG).show();
         }
-        if (!supported && game.name.toLowerCase(java.util.Locale.ROOT).contains("mana"))
-            toast("Markers and cheats need the USA version of Secret of Mana");
+        String n = game.name.toLowerCase(java.util.Locale.ROOT);
+        if (!supported && (n.contains("mana") || n.contains("lufia"))) toast("Markers and cheats need the USA version of this game");
     }
 
     private void resumeGame() { if (emu != null && menu == null && !choosing && hasWindowFocus()) emu.setPaused(false); }
@@ -152,7 +152,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             if (emu != null) {
                 boolean show = prefs.getBoolean("goalAlways", false) || SystemClock.uptimeMillis() < goalUntil;
                 String s = show ? emu.status : "";
-                if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals need the USA version of Secret of Mana";
+                if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals work with the USA versions of Secret of Mana and Lufia II";
                 if (!s.contentEquals(goal.getText())) goal.setText(s);
             }
             ui.postDelayed(this, 300);
@@ -334,14 +334,14 @@ public final class GameActivity extends Activity implements PadView.Listener {
         Ui.add(l, Ui.row(this, stateButton("Save state", true), stateButton("Load state", false)), 10);
 
         head(l, "Cheats");
-        if (!supported) note(l, "Cheats and markers need the USA version of Secret of Mana. This game plays without them.");
+        if (!supported) note(l, "Cheats and markers work with the USA versions of Secret of Mana and Lufia II so far. This game plays without them.");
         else {
-            Ui.add(l, Ui.toggle(this, "Every attack at 100%", prefs.getBoolean("gauge", false), v -> put("gauge", v)), 8);
-            Ui.add(l, Ui.text(this, "Add money (GP)", 16, Ui.TEXT, false), 12);
+            Ui.add(l, Ui.toggle(this, Native.gaugeName(), prefs.getBoolean("gauge", false), v -> put("gauge", v)), 8);
+            Ui.add(l, Ui.text(this, "Add money", 16, Ui.TEXT, false), 12);
             Ui.add(l, Ui.row(this, gold("+1,000", 1000), gold("+10,000", 10000), gold("+100,000", 100000)), 6);
             Ui.add(l, Ui.text(this, "Add experience to the party", 16, Ui.TEXT, false), 14);
             Ui.add(l, Ui.row(this, exp("+500", 500), exp("+5,000", 5000), exp("+50,000", 50000)), 6);
-            note(l, "Level ups arrive after the next enemy you defeat.");
+            note(l, Native.expNote());
             int cur = prefs.getInt("exp", 1);
             Ui.add(l, Ui.button(this, "Experience multiplier: " + cur + "x", false, () -> {
                 int i = 0;
@@ -414,7 +414,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
     private void put(String k, boolean v) { prefs.edit().putBoolean(k, v).apply(); applySettings(); }
 
-    private View gold(String s, int n) { return Ui.button(this, s, false, () -> give(() -> Native.addGold(n), s + " GP")); }
+    private View gold(String s, int n) { return Ui.button(this, s, false, () -> give(() -> Native.addGold(n), s + " money")); }
     private View exp(String s, int n) { return Ui.button(this, s, false, () -> give(() -> Native.addExp(n), s + " experience")); }
     private interface Give { boolean go(); }
     private void give(Give g, String what) {

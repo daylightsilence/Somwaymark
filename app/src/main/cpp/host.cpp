@@ -2,6 +2,8 @@
 #include <dlfcn.h>
 #include <cstring>
 #include "libretro.h"
+#include "lufia.h"
+#include "som.h"
 
 namespace {
 #define CORE_FUNCS(X) X(retro_set_environment) X(retro_set_video_refresh) X(retro_set_audio_sample) \
@@ -77,7 +79,14 @@ bool Host::loadGame(const uint8_t* rom, size_t size, std::string& error) {
     if (av.timing.sample_rate > 1000) rate_ = av.timing.sample_rate;
     if (av.timing.fps > 10) fps_ = av.timing.fps;
     loaded_ = true;
-    game.init(rom_.data(), rom_.size());
+    // The first module that knows this ROM looks after it; others play without extras.
+    supported_ = false;
+    game_ = std::make_unique<Lufia>();
+    supported_ = game_->init(rom_.data(), rom_.size());
+    if (!supported_) {
+        game_ = std::make_unique<som::Game>();
+        supported_ = game_->init(rom_.data(), rom_.size());
+    }
     return true;
 }
 
@@ -104,9 +113,9 @@ void Host::run(uint32_t buttons) {
     pad = buttons;
     sound.clear();
     p_retro_run();
-    if (uint8_t* r = wram()) {
-        game.frame(r);
-        if (!picture.empty()) game.draw(picture.data(), width, height, width);
+    if (uint8_t* r = supported_ ? wram() : nullptr) {
+        game_->frame(r);
+        if (!picture.empty()) game_->draw(picture.data(), width, height, width);
     }
 }
 
@@ -119,7 +128,7 @@ std::vector<uint8_t> Host::saveState() {
 }
 bool Host::loadState(const uint8_t* d, size_t n) {
     bool ok = loaded_ && p_retro_unserialize(d, n);
-    game.reset();
+    if (game_) game_->reset();
     return ok;
 }
 std::vector<uint8_t> Host::sram() {
@@ -134,4 +143,4 @@ void Host::setSram(const uint8_t* d, size_t n) {
     size_t m = p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (p) std::memcpy(p, d, n < m ? n : m);
 }
-void Host::resetGame() { if (loaded_) p_retro_reset(); game.reset(); }
+void Host::resetGame() { if (loaded_) p_retro_reset(); if (game_) game_->reset(); }

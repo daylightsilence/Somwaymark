@@ -6,6 +6,7 @@
 #include <map>
 #include <queue>
 #include <set>
+#include "mark.h"
 
 namespace som {
 #include "som_story.inc"
@@ -337,6 +338,7 @@ void Game::startSearch(const uint8_t* r, const Pos& p) {
     s->sides = sideGoals(r);
     s->wantStory = settings.story; s->wantSide = settings.side;
     s->flammie = hasItem(r, 7);
+    s->air = flying_;
     s->hasPin = false;
     for (auto& pin : pins_) if (pin.beat == beatShown_) { s->hasPin = true; s->pin = pin.p; }
     if (worker_.joinable()) worker_.join();
@@ -347,6 +349,7 @@ void Game::startSearch(const uint8_t* r, const Pos& p) {
 
 void Game::work(std::shared_ptr<Shot> s, uint32_t ticket) {
     auto best = [&](const Goal& g) {
+        if (s->air) return find(s->from, s->live, s->saved, g, s->flags, true, true);     // already flying
         Route r = find(s->from, s->live, s->saved, g, s->flags, true, false);
         if (!r.found) r = find(s->from, s->live, s->saved, g, s->flags, false, false);
         if (s->flammie && !r.here && (!r.found || r.cost > 350)) {
@@ -418,11 +421,11 @@ void Game::frame(uint8_t* r) {
         flammieOwned_ = hasItem(r, 7);
     }
     Pos me = leaderPos(r);
-    if (field_ && frames_ % 20 == 0 && !busy_) {
+    if ((field_ || flying_) && frames_ % 20 == 0 && !busy_) {
         uint32_t h = 2166136261u;
         auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
         for (int i = 0; i < 0xF0; i++) if (i != 0x0A && i != 0x0F) mix(r[FLAGS + i]);
-        mix(map); mix(beatShown_); mix(settings.story * 2 + settings.side); mix(flammieOwned_); mix(uint32_t(pins_.size()));
+        mix(flying_ ? 0xFFFF : map); mix(beatShown_); mix(settings.story * 2 + settings.side); mix(flammieOwned_); mix(uint32_t(pins_.size()));
         for (auto& p : pins_) { mix(p.beat); mix(p.p.map); mix(p.p.x); mix(p.p.y); }
         mix(frames_ / 1800);                         // look again now and then: the party has moved
         if (h == 0) h = 1;
@@ -478,15 +481,20 @@ void Game::frame(uint8_t* r) {
     }
 
     // In the air: point towards the nearest place to land.
-    auto aim = [&](const Route& route, float& ax, float& ay) {
+    // The flat world map has its own interrupt routine (C0:AC26). It shows the world at 1/16 size,
+    // the lower half moved up by 32 lines.
+    flatMap_ = flying_ && r[0x100] == 0x5C && w16(r, 0x101) == 0xAC26;
+    auto aim = [&](const Route& route, float& ax, float& ay, float& mx, float& my) {
         if (!flying_ || route.flyCells.empty()) return false;
         int fx = w16(r, 0xFA) & 0xFFF, fy = w16(r, 0xFC) & 0xFFF;
         float bd = 1e9f, bx = 0, by = 0;
+        // On the map screen the first bytes of memory hold the view, not the flight: use the last position.
+        if (flatMap_) { fx = flightX_; fy = flightY_; } else { flightX_ = fx; flightY_ = fy; }
         for (int c : route.flyCells) {
             int cx = ((c >> 4 & 3) * 4 + (c & 3)) * 256 + 128, cy = ((c >> 6 & 3) * 4 + (c >> 2 & 3)) * 256 + 128;
             float dx = float(((cx - fx + 2048) & 0xFFF) - 2048), dy = float(((cy - fy + 2048) & 0xFFF) - 2048);
             float d = dx * dx + dy * dy;
-            if (d < bd) { bd = d; bx = dx; by = dy; }
+            if (d < bd) { bd = d; bx = dx; by = dy; mx = cx / 16.f; my = cy / 16.f - (r[0x15] ? 32.f : 0.f); }
         }
         float h = float(w16(r, 0xF6) & 0x3FF) * 6.2831853f / 1024.f;
         float fwd = -bx * std::sin(h) - by * std::cos(h), right = bx * std::cos(h) - by * std::sin(h);
@@ -495,8 +503,8 @@ void Game::frame(uint8_t* r) {
         if (bd < 128.f * 128.f) ax = ay = 0;                     // above it
         return true;
     };
-    arrow_ = settings.story && aim(res.story, arrowX_, arrowY_);
-    sideArrow_ = settings.side && aim(res.side, sideArrowX_, sideArrowY_);
+    arrow_ = settings.story && aim(res.story, arrowX_, arrowY_, mapX_, mapY_);
+    sideArrow_ = settings.side && aim(res.side, sideArrowX_, sideArrowY_, sideMapX_, sideMapY_);
 
     if (frames_ % 15 == 0) {
         std::string t;
@@ -556,80 +564,35 @@ std::string Game::debugInfo(const uint8_t* r) {
 
 // ---- drawing -------------------------------------------------------------------------------
 
-namespace {
-void blend(uint16_t& px, uint32_t rgb, float a) {
-    if (a <= 0) return;
-    if (a > 1) a = 1;
-    float r = float(px >> 11) / 31 * 255, g = float(px >> 5 & 63) / 63 * 255, b = float(px & 31) / 31 * 255;
-    r += (float(rgb >> 16 & 255) - r) * a; g += (float(rgb >> 8 & 255) - g) * a; b += (float(rgb & 255) - b) * a;
-    px = uint16_t(int(r * 31 / 255 + .5f) << 11 | int(g * 63 / 255 + .5f) << 5 | int(b * 31 / 255 + .5f));
-}
-constexpr uint32_t YELLOW = 0xFFDC28, BLUE = 0x3C9CFF;
-}
-
-// sx, sy are in a 256 x 224 picture; hi-res frames are scaled.
-void Game::drawMark(uint16_t* fb, int w, int h, int pitch, float sx, float sy, uint32_t rgb, float scale) const {
-    float kx = w / 256.f, ky = h > 300 ? 2.f : 1.f;
-    const float L = 14, R = 242, T = 14, B = 186;                 // keep clear of the edge and the HUD
-    // Off screen: slide the mark along the line from the middle of the picture to the edge.
-    bool off = sx < L || sx > R || sy < T || sy > B;
-    float cx = sx, cy = sy;
-    if (off) {
-        float dx = sx - 128, dy = sy - 100, t = 1;
-        if (dx > 0) t = std::min(t, (R - 128) / dx); else if (dx < 0) t = std::min(t, (L - 128) / dx);
-        if (dy > 0) t = std::min(t, (B - 100) / dy); else if (dy < 0) t = std::min(t, (T - 100) / dy);
-        cx = 128 + dx * t; cy = 100 + dy * t;
-    }
-    float pulse = 0.5f + 0.5f * std::sin(frames_ * 0.10f);
-    float rx = (off ? 6.f : 10.f + 1.5f * pulse) * scale, ry = off ? rx : rx * 0.72f;
-    float ax = sx - cx, ay = sy - cy, al = std::max(0.001f, std::sqrt(ax * ax + ay * ay));
-    ax /= al; ay /= al;
-    int ext = 16;
-    for (int py = int((cy - ext) * ky); py <= int((cy + ext) * ky); py++) {
-        if (py < 0 || py >= h) continue;
-        for (int px = int((cx - ext) * kx); px <= int((cx + ext) * kx); px++) {
-            if (px < 0 || px >= w) continue;
-            float x = (px + .5f) / kx - cx, y = (py + .5f) / ky - cy;
-            float e = std::sqrt(x * x / (rx * rx) + y * y / (ry * ry));
-            float d = std::fabs(e - 1.f) * std::min(rx, ry);       // distance to the ring, about
-            uint16_t& p = fb[py * pitch + px];
-            blend(p, 0x101010, (2.6f - d) * 0.75f);
-            if (e < 1) blend(p, rgb, 0.16f + 0.10f * pulse);
-            blend(p, rgb, 1.7f - d);
-            if (off) {                                             // pointer outside the ring
-                float u = x * ax + y * ay, v = std::fabs(-x * ay + y * ax), tip = rx + 7;
-                float in = std::min(u - rx - 1.5f, (tip - u) * 0.85f - v);
-                blend(p, 0x101010, (in + 1.4f) * 0.75f);
-                blend(p, rgb, in + 0.5f);
-            }
-        }
-    }
-}
-
 void Game::draw(uint16_t* fb, int w, int h, int pitch) {
-    if (!rom_.valid() || !fb || w < 256 || h < 200) return;
+    if (!rom_.valid() || !fb) return;
+    const float bottom = 192;                                      // the status display is below
     auto mark = [&](const Marker& m, uint32_t rgb, float scale) {
         int cx = m.layer ? cam2X_ : camX_, cy = m.layer ? cam2Y_ : camY_;
         // The camera wraps around the map; near the left or top edge it reads as a large number.
         if (mapW_ > 0 && cx > mapW_ - 128) cx -= mapW_;
         if (mapH_ > 0 && cy > mapH_ - 112) cy -= mapH_;
-        drawMark(fb, w, h, pitch, float(m.x - cx), float(m.y - cy), rgb, scale);
+        drawMark(fb, w, h, pitch, float(m.x - cx), float(m.y - cy), rgb, frames_, scale, bottom);
     };
     if (field_) {
-        for (size_t i = 0; i < sides_.size(); i++) {
-            const Marker& m = sides_[i];
+        for (auto& m : sides_) {
             int dx = m.x - (m.layer ? cam2X_ : camX_), dy = m.y - (m.layer ? cam2Y_ : camY_);
-            if (m.chest && (dx < 14 || dx > 242 || dy < 14 || dy > 186)) continue;   // chests: only when in view
-            mark(m, BLUE, 0.9f);
+            if (m.chest && (dx < 10 || dx > 246 || dy < 10 || dy > 190)) continue;   // chests: only when in view
+            mark(m, MARK_BLUE, 0.9f);
         }
-        if (story_.on) mark(story_, YELLOW, 1.f);
+        if (story_.on) mark(story_, MARK_YELLOW, 1.f);
+    }
+    if (flatMap_) {
+        if (sideArrow_ && sideMapY_ < 224) drawMark(fb, w, h, pitch, sideMapX_, sideMapY_, MARK_BLUE, frames_, 1.f, 224, true);
+        if (arrow_ && mapY_ < 224) drawMark(fb, w, h, pitch, mapX_, mapY_, MARK_YELLOW, frames_, 1.1f, 224, true);
+        return;
     }
     auto fly = [&](float ax, float ay, uint32_t rgb, float y) {
-        if (ax == 0 && ay == 0) drawMark(fb, w, h, pitch, 128, y, rgb, 1.f);
-        else drawMark(fb, w, h, pitch, 128 + ax * 4000, y + ay * 4000, rgb, 1.f);
+        if (ax == 0 && ay == 0) drawMark(fb, w, h, pitch, 128, y, rgb, frames_);
+        else drawMark(fb, w, h, pitch, 128 + ax * 4000, y + ay * 4000, rgb, frames_);
     };
-    if (sideArrow_) fly(sideArrowX_, sideArrowY_, BLUE, 100);
-    if (arrow_) fly(arrowX_, arrowY_, YELLOW, 100);
+    if (sideArrow_) fly(sideArrowX_, sideArrowY_, MARK_BLUE, 100);
+    if (arrow_) fly(arrowX_, arrowY_, MARK_YELLOW, 100);
 }
 
 }  // namespace som

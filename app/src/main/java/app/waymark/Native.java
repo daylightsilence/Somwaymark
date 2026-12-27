@@ -20,6 +20,9 @@ final class Native {
     static native boolean addExp(int n);
     static native String status();
     static native String debug();
+    static native String gameName();
+    static native String gaugeName();
+    static native String expNote();
     static native int step();
     static native int stepCount();
     static native String stepTitle(int i);
