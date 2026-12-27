@@ -33,9 +33,14 @@ jobs:
           done
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
-      - name: Check the signing key
+      - name: Signing key
+        env:
+          WAYMARK_KEY: ${{ secrets.WAYMARK_KEY }}
         run: |
-          keytool -list -v -keystore app/keystore/waymark.p12 -storepass waymark | grep -q "SHA256: 58:75:E1:A7:74:CF:22:2C:" || { echo "::error::The permanent signing key is missing or different."; exit 1; }
+          if [ -z "$WAYMARK_KEY" ]; then echo "::error::Add the signing key as a repository secret named WAYMARK_KEY."; exit 1; fi
+          mkdir -p app/keystore
+          printf '%s' "$WAYMARK_KEY" | tr -d '[:space:]' | base64 -d > app/keystore/waymark.p12 || { echo "::error::The WAYMARK_KEY secret is incomplete."; exit 1; }
+          keytool -list -v -keystore app/keystore/waymark.p12 -storepass waymark | grep -q "SHA256: 55:D8:B8:C4:2A:46:61:DE:A2:6A:A8:AF:FD:A3:1A:31:03:32:4E:7A:95:DB:48:99:34:B7:36:94:B7:2D:90:1E" || { echo "::error::The WAYMARK_KEY secret is not the expected key."; exit 1; }
       - name: Build the APK
         run: gradle --no-daemon assembleRelease
       - name: Publish it as a release
