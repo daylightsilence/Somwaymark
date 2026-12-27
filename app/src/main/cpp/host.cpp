@@ -100,7 +100,7 @@ bool Host::loadGame(const uint8_t* rom, size_t size, std::string& error) {
 void Host::unload() {
     if (loaded_) p_retro_unload_game();
     loaded_ = false;
-    past_.clear();
+    forget();
 }
 
 uint8_t* Host::wram() {
@@ -139,7 +139,12 @@ bool Host::loadState(const uint8_t* d, size_t n) {
     if (game_) game_->reset();
     return ok;
 }
-void Host::remember() { if (loaded_) past_.add(saveState()); }
+void Host::remember() {
+    if (!loaded_) return;
+    // Asking for the size costs as much as saving, and it does not change while a game runs.
+    if (moment_.empty()) moment_.resize(p_retro_serialize_size());
+    if (p_retro_serialize(moment_.data(), moment_.size())) past_.add(moment_);
+}
 bool Host::back() {
     const auto* s = loaded_ ? past_.back() : nullptr;
     return s && p_retro_unserialize(s->data(), s->size());

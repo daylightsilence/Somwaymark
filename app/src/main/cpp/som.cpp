@@ -6,6 +6,7 @@
 #include <map>
 #include <queue>
 #include <set>
+#include <sys/resource.h>
 #include "mark.h"
 
 namespace som {
@@ -344,7 +345,7 @@ void Game::startSearch(const uint8_t* r, const Pos& p) {
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     uint32_t t = ++ticket_;
-    worker_ = std::thread([this, s, t] { work(s, t); busy_ = false; });
+    worker_ = std::thread([this, s, t] { setpriority(PRIO_PROCESS, 0, 10); work(s, t); busy_ = false; });
 }
 
 void Game::work(std::shared_ptr<Shot> s, uint32_t ticket) {

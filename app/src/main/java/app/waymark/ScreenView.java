@@ -51,7 +51,13 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 2);
     }
 
-    @Override public void onSurfaceChanged(GL10 gl, int w, int h) { viewW = w; viewH = h; }
+    @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
+        viewW = w; viewH = h;
+        // Screens that can change their refresh rate then pick one that suits 60 frames a second.
+        if (android.os.Build.VERSION.SDK_INT >= 30) try {
+            getHolder().getSurface().setFrameRate(60.0988f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+        } catch (RuntimeException ignored) { }
+    }
 
     @Override public void onDrawFrame(GL10 gl) {
         GLES20.glViewport(0, 0, viewW, viewH);

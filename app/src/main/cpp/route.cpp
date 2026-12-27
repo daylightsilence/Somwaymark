@@ -5,6 +5,7 @@
 #include <map>
 #include <queue>
 #include <set>
+#include <sys/resource.h>
 #include "mark.h"
 
 RouteGame::~RouteGame() { if (worker_.joinable()) worker_.join(); }
@@ -87,7 +88,10 @@ void RouteGame::frame(uint8_t* r) {
         mix(frames_ / 900);
         if (!h) h = 1;
         bool go;
-        { std::lock_guard<std::mutex> l(m_); go = h != key_; if (go) key_ = h; }
+        { std::lock_guard<std::mutex> l(m_); go = h != key_;
+          // Small changes can wait a moment, so that the searches never run without a pause.
+          if (go && view_.map == askedMap_ && step_ == askedStep_ && key_ && frames_ - asked_ < 240) go = false;
+          if (go) { key_ = h; asked_ = frames_; askedMap_ = view_.map; askedStep_ = step_; } }
         if (go) {
             auto s = std::make_shared<Snapshot>();
             s->ram.assign(r, r + 0x20000);
@@ -101,6 +105,7 @@ void RouteGame::frame(uint8_t* r) {
             busy_ = true;
             uint32_t t = ++ticket_;
             worker_ = std::thread([=] {
+                setpriority(PRIO_PROCESS, 0, 10);              // this thread only: the game comes first
                 begin();
                 Result res;
                 res.map = at.map;

@@ -78,7 +78,8 @@ private:
     std::atomic<bool> busy_{false};
     std::atomic<uint32_t> ticket_{0};
     Result result_;
-    uint32_t key_ = 0;
+    uint32_t key_ = 0, asked_ = 0;
+    int askedMap_ = -1, askedStep_ = -1;
     std::string status_;
     View view_;
     bool storyOn_ = false, sideOn_ = false;

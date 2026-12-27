@@ -20,6 +20,7 @@ public:
     std::vector<uint8_t> saveState();
     bool loadState(const uint8_t* d, size_t n);
     void remember();                         // keeps this moment for going back
+    void forget() { past_.clear(); moment_ = {}; }
     bool back();                             // a little earlier; false at the beginning
     std::vector<uint8_t> sram();
     void setSram(const uint8_t* d, size_t n);
@@ -41,5 +42,6 @@ private:
     std::vector<uint8_t> rom_;
     std::unique_ptr<GameModule> game_;
     bool supported_ = false;
-    Rewind past_;
+    Rewind past_{24u << 20};
+    std::vector<uint8_t> moment_;
 };

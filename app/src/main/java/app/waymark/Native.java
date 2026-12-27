@@ -12,6 +12,8 @@ final class Native {
     static native boolean loadState(byte[] d);
     static native void remember();
     static native boolean back();
+    static native void forget();
+    static native double fps();
     static native byte[] sram();
     static native void setSram(byte[] d);
     static native void reset();

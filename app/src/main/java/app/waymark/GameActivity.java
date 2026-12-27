@@ -118,6 +118,9 @@ public final class GameActivity extends Activity implements PadView.Listener {
         boolean gauge = prefs.getBoolean("gauge", false), second = prefs.getBoolean("second", false), story = prefs.getBoolean("story", true), side = prefs.getBoolean("side", true);
         int exp = prefs.getInt("exp", 1);
         emu.post(() -> Native.settings(gauge, second, exp, story, side));
+        boolean keep = prefs.getBoolean("rewind", false);
+        emu.rewind = keep;
+        if (!keep) emu.post(Native::forget);
     }
 
     // ---- layout --------------------------------------------------------------------------
@@ -156,8 +159,9 @@ public final class GameActivity extends Activity implements PadView.Listener {
         @Override public void run() {
             if (emu != null) {
                 boolean show = prefs.getBoolean("goalAlways", false) || SystemClock.uptimeMillis() < goalUntil;
-                String s = show ? emu.status : "";
+                String s = emu.rewinding ? "Rewinding" : show ? emu.status : "";
                 if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals work with the USA versions of Secret of Mana, Chrono Trigger, Lufia II, A Link to the Past and Super Metroid";
+                if (prefs.getBoolean("pace", false)) s = emu.pace + (s.isEmpty() ? "" : "\n" + s);
                 if (!s.contentEquals(goal.getText())) goal.setText(s);
             }
             ui.postDelayed(this, 300);
@@ -220,8 +224,11 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private void select(boolean down) {
         if (down == selectHeld) return;
         selectHeld = down;
-        if (!down) emu.rewinding = false;
-        if (down) { shortcutUsed = false; return; }
+        if (down) {
+            shortcutUsed = false;
+            if ((l2Key || l2Axis) && buttons.bit(KeyEvent.KEYCODE_BUTTON_L2) == 0) rewind();       // L2 went down first
+            return;
+        }
         if (shortcutUsed) return;
         keys |= PadView.SELECT;
         emu.keyPad = keys | stick;
@@ -243,6 +250,14 @@ public final class GameActivity extends Activity implements PadView.Listener {
         toast(ok[0] ? "State loaded" : "The state could not be loaded");
     }
 
+    /** Goes on until L2 is let go, whatever happens to Select. */
+    private void rewind() {
+        shortcutUsed = true;
+        goalUntil = 0;
+        if (emu.rewind) emu.rewinding = true;
+        else toast("Rewind is off. Turn it on under Picture and speed in the menu.");
+    }
+
     private void fastForward() {
         int fast = prefs.getInt("fast", 4);
         emu.speed = emu.speed > 1 ? 1 : fast;
@@ -258,7 +273,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         if (lb != 0 && l != (lk || la)) press(lb, lk || la);
         if (rb != 0 && r != (rk || ra)) press(rb, rk || ra);
         if (!lk && !la) emu.rewinding = false;
-        if (lb == 0 && !l && (lk || la)) { if (selectHeld) { shortcutUsed = true; emu.rewinding = true; } else goal(); }
+        if (lb == 0 && !l && (lk || la)) { if (selectHeld) rewind(); else goal(); }
         if (rb == 0 && !r && (rk || ra) && selectHeld) { shortcutUsed = true; fastForward(); }
     }
 
@@ -417,6 +432,9 @@ public final class GameActivity extends Activity implements PadView.Listener {
             refreshMenu();
         }), 6);
 
+        Ui.add(l, Ui.toggle(this, "Rewind (needs a faster phone)", prefs.getBoolean("rewind", false), v -> put("rewind", v)), 10);
+        Ui.add(l, Ui.toggle(this, "Show frames a second", prefs.getBoolean("pace", false), v -> prefs.edit().putBoolean("pace", v).apply()), 4);
+
         head(l, "Controller buttons");
         note(l, "Tap a game button, then press the one you want for it on your controller.");
         for (int i = 0; i < Buttons.BITS.length; i += 2) Ui.add(l, Ui.row(this, mapButton(i), mapButton(i + 1)), i == 0 ? 8 : 6);
@@ -425,7 +443,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         Ui.add(l, Ui.button(this, "Back to the usual buttons", false, () -> { buttons.reset(); refreshMenu(); }), 6);
 
         head(l, "Controller shortcuts");
-        note(l, "Select + R: save state\nSelect + L: load state\nSelect + R2: fast forward on or off\nHold Select + L2: rewind\nSelect + Start, twice: save your place and quit\nL2: show the goal\nBack: open this menu");
+        note(l, "Select + R: save state\nSelect + L: load state\nSelect + R2: fast forward on or off\nHold Select + L2: rewind, if it is on\nSelect + Start, twice: save your place and quit\nL2: show the goal\nBack: open this menu");
 
         head(l, "Saves");
         Ui.add(l, Ui.button(this, "Back up everything", false, () -> create("application/zip", " backup.zip", BACKUP)), 8);
