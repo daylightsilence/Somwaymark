@@ -100,6 +100,7 @@ bool Host::loadGame(const uint8_t* rom, size_t size, std::string& error) {
 void Host::unload() {
     if (loaded_) p_retro_unload_game();
     loaded_ = false;
+    past_.clear();
 }
 
 uint8_t* Host::wram() {
@@ -137,6 +138,11 @@ bool Host::loadState(const uint8_t* d, size_t n) {
     bool ok = loaded_ && p_retro_unserialize(d, n);
     if (game_) game_->reset();
     return ok;
+}
+void Host::remember() { if (loaded_) past_.add(saveState()); }
+bool Host::back() {
+    const auto* s = loaded_ ? past_.back() : nullptr;
+    return s && p_retro_unserialize(s->data(), s->size());
 }
 std::vector<uint8_t> Host::sram() {
     if (!loaded_) return {};

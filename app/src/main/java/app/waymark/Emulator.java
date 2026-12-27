@@ -22,6 +22,7 @@ final class Emulator extends Thread {
     private final ConcurrentLinkedQueue<Runnable> jobs = new ConcurrentLinkedQueue<>();
     private volatile boolean quit, paused = true;
     volatile int touchPad, keyPad, speed = 1;
+    volatile boolean rewinding;
     volatile String status = "";
     private final ByteBuffer work = ByteBuffer.allocateDirect(1024 * 512 * 2).order(ByteOrder.nativeOrder());
     private final ByteBuffer shown = ByteBuffer.allocateDirect(1024 * 512 * 2).order(ByteOrder.nativeOrder());
@@ -89,7 +90,8 @@ final class Emulator extends Thread {
             .setTransferMode(AudioTrack.MODE_STREAM).build();
         short[] pcm = new short[8192];
         boolean playing = false;
-        long count = 0;
+        long count = 0, tick = 0;
+        int usual = 1066;
         while (!quit) {
             for (Runnable r; (r = jobs.poll()) != null; ) r.run();
             if (paused) {
@@ -101,10 +103,20 @@ final class Emulator extends Thread {
             }
             if (!playing) { track.play(); playing = true; }
             int n = 0, s = 0;
-            for (int i = 0; i < Math.max(1, speed); i++) {
-                s = Native.run(touchPad | keyPad, work);
-                n = Native.sound(pcm);
-                count++;
+            if (rewinding) {
+                // Moments are four frames apart; one in every two frames plays back at double speed, without sound.
+                if (tick++ % 2 == 0 && Native.back()) s = Native.run(0, work);
+                n = usual;
+                Arrays.fill(pcm, 0, n, (short) 0);
+            } else {
+                int now = Math.max(1, speed);
+                for (int i = 0; i < now; i++) {
+                    s = Native.run(touchPad | keyPad, work);
+                    n = Native.sound(pcm);
+                    count++;
+                }
+                if (n > 0) usual = n;
+                if (count % 4 < now) Native.remember();
             }
             if (s != 0) {
                 synchronized (shown) {
@@ -122,7 +134,7 @@ final class Emulator extends Thread {
             if (n > 0 && track.write(pcm, 0, n) < 0) sleepQuietly(16);
             else if (n == 0) sleepQuietly(16);
             if (count % 30 < speed) status = Native.status();
-            if (count % 600 < speed) saveSram();
+            if (!rewinding && count % 600 < speed) saveSram();
         }
         for (Runnable r; (r = jobs.poll()) != null; ) r.run();
         saveSram();

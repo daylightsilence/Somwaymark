@@ -10,6 +10,8 @@ final class Native {
     static native double sampleRate();
     static native byte[] saveState();
     static native boolean loadState(byte[] d);
+    static native void remember();
+    static native boolean back();
     static native byte[] sram();
     static native void setSram(byte[] d);
     static native void reset();

@@ -48,12 +48,20 @@ public final class HomeActivity extends Activity {
             card.setPadding(p, p, p, p);
             Ui.add(card, Ui.text(this, g.name, 18, Ui.TEXT, true), 0);
             Ui.add(card, Ui.row(this, Ui.button(this, "Play", true, () -> play(g)), Ui.button(this, "Remove", false, () -> remove(g))), 12);
+            Ui.add(card, Ui.button(this, "Add to home screen", false, () -> Shortcuts.pin(this, g)), 8);
             Ui.add(list, card, 16);
         }
         Ui.add(list, Ui.button(this, "Import ROM", games.isEmpty(), () -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
             startActivityForResult(i, 1);
         }), 20);
+        if (!games.isEmpty()) Ui.add(list, Ui.button(this, "Use with a game launcher", false, () -> {
+            String line = "-n app.waymark/.LaunchActivity -a android.intent.action.VIEW -d {file.uri}";
+            new AlertDialog.Builder(this).setTitle("Use with a game launcher")
+                .setMessage("In a launcher that takes start arguments, such as Daijish\u014d or LaunchBox, add a custom player or emulator for Super Nintendo with this line:\n\n" + line)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Copy", (d, w) -> ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("launcher", line))).show();
+        }), 10);
     }
 
     private void play(Library.Game g) { startActivity(new Intent(this, GameActivity.class).putExtra("id", g.id)); }
@@ -62,7 +70,7 @@ public final class HomeActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Remove " + g.name + "?")
             .setMessage("This also deletes its saves on this phone. It cannot be undone.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove", (d, w) -> { Library.delete(g.dir); refresh(); }).show();
+            .setPositiveButton("Remove", (d, w) -> { Library.delete(g.dir); Shortcuts.gone(this, g); refresh(); }).show();
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {

@@ -42,6 +42,8 @@ FN(jint, sound)(JNIEnv* e, jclass, jshortArray out) {
 FN(jdouble, sampleRate)(JNIEnv*, jclass) { return H().sampleRate(); }
 FN(jbyteArray, saveState)(JNIEnv* e, jclass) { return bytes(e, H().saveState()); }
 FN(jboolean, loadState)(JNIEnv* e, jclass, jbyteArray a) { auto v = vec(e, a); return H().loadState(v.data(), v.size()); }
+FN(void, remember)(JNIEnv*, jclass) { H().remember(); }
+FN(jboolean, back)(JNIEnv*, jclass) { return H().back(); }
 FN(jbyteArray, sram)(JNIEnv* e, jclass) { return bytes(e, H().sram()); }
 FN(void, setSram)(JNIEnv* e, jclass, jbyteArray a) { auto v = vec(e, a); H().setSram(v.data(), v.size()); }
 FN(void, reset)(JNIEnv*, jclass) { H().resetGame(); }

@@ -5,6 +5,7 @@
 #include <vector>
 #include <memory>
 #include "module.h"
+#include "rewind.h"
 
 class Host {
 public:
@@ -18,6 +19,8 @@ public:
     double fps() const { return fps_; }
     std::vector<uint8_t> saveState();
     bool loadState(const uint8_t* d, size_t n);
+    void remember();                         // keeps this moment for going back
+    bool back();                             // a little earlier; false at the beginning
     std::vector<uint8_t> sram();
     void setSram(const uint8_t* d, size_t n);
     void resetGame();
@@ -38,4 +41,5 @@ private:
     std::vector<uint8_t> rom_;
     std::unique_ptr<GameModule> game_;
     bool supported_ = false;
+    Rewind past_;
 };

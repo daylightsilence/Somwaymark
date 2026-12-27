@@ -41,12 +41,15 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private FrameLayout root;
     private ScrollView menu;
     private boolean supported, restartNeeded, choosing;
+    private static GameActivity running;              // the emulator can hold one game at a time
     private int stick;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         game = Library.open(this, getIntent().getStringExtra("id"));
         if (game == null) { finish(); return; }
+        if (running != null && running != this) running.stopGame();
+        running = this;
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         buttons = new Buttons(prefs);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -146,7 +149,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
             resumeGame();
-        } else if (emu != null) emu.setPaused(true);
+        } else if (emu != null) { emu.rewinding = false; emu.setPaused(true); }
     }
 
     private final Runnable tick = new Runnable() {
@@ -171,13 +174,30 @@ public final class GameActivity extends Activity implements PadView.Listener {
             emu.setPaused(true);
             Emulator e = emu;
             e.postAndWait(() -> { e.saveSram(); if (!choosing) e.saveState("auto.state"); });
+            Shortcuts.keepPicture(game, e);
         }
     }
 
     @Override protected void onDestroy() {
         super.onDestroy();
         if (emu != null) { screen.emulator = null; emu.shutdown(); emu = null; }
+        if (running == this) running = null;
     }
+
+    /** Another game starts from a shortcut or launcher: save this one and make room. */
+    private void stopGame() {
+        if (emu != null) {
+            Emulator e = emu;
+            e.setPaused(true);
+            e.postAndWait(() -> { e.saveSram(); if (!choosing) e.saveState("auto.state"); });
+            screen.emulator = null;
+            e.shutdown();
+            emu = null;
+        }
+        finish();
+    }
+
+    private void quit() { if (isTaskRoot()) finishAndRemoveTask(); else finish(); }
 
     // ---- input ---------------------------------------------------------------------------
 
@@ -190,7 +210,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         ui.removeCallbacks(tick);
         tick.run();
     }
-    private long goalUntil;
+    private long goalUntil, quitAsked;
 
     // Select is held back until it is clear whether it starts a shortcut. Let go of it alone and
     // the game gets a normal Select press.
@@ -200,6 +220,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private void select(boolean down) {
         if (down == selectHeld) return;
         selectHeld = down;
+        if (!down) emu.rewinding = false;
         if (down) { shortcutUsed = false; return; }
         if (shortcutUsed) return;
         keys |= PadView.SELECT;
@@ -236,7 +257,8 @@ public final class GameActivity extends Activity implements PadView.Listener {
         int lb = buttons.bit(KeyEvent.KEYCODE_BUTTON_L2), rb = buttons.bit(KeyEvent.KEYCODE_BUTTON_R2);
         if (lb != 0 && l != (lk || la)) press(lb, lk || la);
         if (rb != 0 && r != (rk || ra)) press(rb, rk || ra);
-        if (lb == 0 && !l && (lk || la)) goal();
+        if (!lk && !la) emu.rewinding = false;
+        if (lb == 0 && !l && (lk || la)) { if (selectHeld) { shortcutUsed = true; emu.rewinding = true; } else goal(); }
         if (rb == 0 && !r && (rk || ra) && selectHeld) { shortcutUsed = true; fastForward(); }
     }
 
@@ -268,6 +290,14 @@ public final class GameActivity extends Activity implements PadView.Listener {
             if (bit == PadView.R) quickSave(); else quickLoad();
             return;
         }
+        if (selectHeld && down && bit == PadView.START) {
+            swallowed |= bit;
+            shortcutUsed = true;
+            long now = SystemClock.uptimeMillis();
+            if (now - quitAsked < 3000) quit();
+            else { quitAsked = now; toast("Press Select + Start again to quit"); }
+            return;
+        }
         if ((swallowed & bit) != 0) { if (!down) swallowed &= ~bit; return; }
         if (down) keys |= bit; else keys &= ~bit;
         emu.keyPad = keys | stick;
@@ -296,6 +326,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private void menu() {
         if (emu == null || menu != null) return;
         emu.setPaused(true);
+        emu.rewinding = false;
         emu.touchPad = 0; emu.keyPad = 0; keys = 0; stick = 0; swallowed = 0;
         selectHeld = l2Key = l2Axis = r2Key = r2Axis = false;
         showMenu(0);
@@ -394,7 +425,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         Ui.add(l, Ui.button(this, "Back to the usual buttons", false, () -> { buttons.reset(); refreshMenu(); }), 6);
 
         head(l, "Controller shortcuts");
-        note(l, "Select + R: save state\nSelect + L: load state\nSelect + R2: fast forward on or off\nL2: show the goal\nBack: open this menu");
+        note(l, "Select + R: save state\nSelect + L: load state\nSelect + R2: fast forward on or off\nHold Select + L2: rewind\nSelect + Start, twice: save your place and quit\nL2: show the goal\nBack: open this menu");
 
         head(l, "Saves");
         Ui.add(l, Ui.button(this, "Back up everything", false, () -> create("application/zip", " backup.zip", BACKUP)), 8);
@@ -426,7 +457,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
         head(l, "Game");
         Ui.add(l, Ui.row(this, Ui.button(this, "Reset", false, () -> confirm("Reset the game?", "Anything since your last save is lost.", () -> { emu.post(Native::reset); closeMenu(); })),
-            Ui.button(this, "Quit", false, this::finish)), 8);
+            Ui.button(this, "Quit", false, this::quit)), 8);
         root.addView(menu, new FrameLayout.LayoutParams(-1, -1));
         menu.post(() -> { if (menu != null) menu.scrollTo(0, scroll); });
     }

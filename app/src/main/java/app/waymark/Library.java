@@ -70,8 +70,10 @@ final class Library {
         String id = sha1(b);
         File d = new File(new File(c.getFilesDir(), "games"), id);
         if (!d.isDirectory() && !d.mkdirs()) throw new IOException("There is no room to store the game.");
-        write(new File(d, "name.txt"), name.getBytes(StandardCharsets.UTF_8));
-        write(new File(d, "rom.sfc"), b);
+        if (!new File(d, "rom.sfc").exists()) {            // a launcher sends the same game every time
+            write(new File(d, "name.txt"), name.getBytes(StandardCharsets.UTF_8));
+            write(new File(d, "rom.sfc"), b);
+        }
         return open(c, id);
     }
 
