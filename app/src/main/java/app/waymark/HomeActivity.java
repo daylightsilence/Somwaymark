@@ -38,7 +38,7 @@ public final class HomeActivity extends Activity {
         Ui.add(list, Ui.text(this, "Waymark", 28, Ui.TEXT, true), 0);
         java.util.List<Library.Game> games = Library.games(this);
         if (games.isEmpty())
-            Ui.add(list, Ui.text(this, "Import a Super Nintendo ROM (.sfc, .smc or .zip). Markers and cheats work with the USA versions of Secret of Mana, Chrono Trigger and Lufia II.", 16, Ui.DIM, false), 8);
+            Ui.add(list, Ui.text(this, "Import a Super Nintendo ROM (.sfc, .smc or .zip). Markers and cheats work with the USA versions of Secret of Mana, Chrono Trigger, Lufia II, A Link to the Past and Super Metroid.", 16, Ui.DIM, false), 8);
         for (Library.Game g : games) {
             LinearLayout card = Ui.column(this);
             GradientDrawable bg = new GradientDrawable();

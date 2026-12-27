@@ -33,7 +33,7 @@ private:
     struct Run {                                   // what one script does with the flags as they are
         int map = 0, number = 0; Kind kind = Ready;
         std::vector<int> sets;                     // story flags
-        struct Go { int map, story, place; };
+        struct Go { int map, story, place; };      // story -1: through exit `place` of this map
         std::vector<Go> goes;
     };
     int b(size_t o) const { return o < rom_.size() ? rom_[o] : 0; }
@@ -44,9 +44,14 @@ private:
     std::vector<Run> runs(const Snapshot& s) const;
     std::vector<Spot> sources(const std::vector<Run>& all, const Run& r, const Snapshot& s, int depth) const;
     Spot place(int map, int number) const;
+    const std::vector<Run>& known(const Snapshot& s) const;      // runs(), kept for one search
+    bool exitRow(int map, int number, Way& out) const;
+    void arrivals(const std::vector<Run>& all, const Run::Go& g, int from, int depth, std::vector<Spot>& out) const;
     static bool playing(const uint8_t* r);
 
     std::vector<uint8_t> rom_;
+    mutable std::vector<Run> runs_;                // only touched on the search thread
+    mutable uint32_t runsOf_ = 0;
     bool inFight_ = false;
     int lastExp_ = 0;
 };

@@ -36,6 +36,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private Emulator emu;
     private ScreenView screen;
     private PadView pad;
+    private Buttons buttons;
     private TextView goal;
     private FrameLayout root;
     private ScrollView menu;
@@ -47,6 +48,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         game = Library.open(this, getIntent().getStringExtra("id"));
         if (game == null) { finish(); return; }
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        buttons = new Buttons(prefs);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28)
             getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -104,15 +106,15 @@ public final class GameActivity extends Activity implements PadView.Listener {
             Toast.makeText(this, "Press Back to open the menu", Toast.LENGTH_LONG).show();
         }
         String n = game.name.toLowerCase(java.util.Locale.ROOT);
-        if (!supported && (n.contains("mana") || n.contains("lufia") || n.contains("chrono"))) toast("Markers and cheats need the USA version of this game");
+        if (!supported && (n.contains("mana") || n.contains("lufia") || n.contains("chrono") || n.contains("zelda") || n.contains("link to the past") || n.contains("metroid"))) toast("Markers and cheats need the USA version of this game");
     }
 
     private void resumeGame() { if (emu != null && menu == null && !choosing && hasWindowFocus()) emu.setPaused(false); }
 
     private void applySettings() {
-        boolean gauge = prefs.getBoolean("gauge", false), story = prefs.getBoolean("story", true), side = prefs.getBoolean("side", true);
+        boolean gauge = prefs.getBoolean("gauge", false), second = prefs.getBoolean("second", false), story = prefs.getBoolean("story", true), side = prefs.getBoolean("side", true);
         int exp = prefs.getInt("exp", 1);
-        emu.post(() -> Native.settings(gauge, exp, story, side));
+        emu.post(() -> Native.settings(gauge, second, exp, story, side));
     }
 
     // ---- layout --------------------------------------------------------------------------
@@ -152,7 +154,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             if (emu != null) {
                 boolean show = prefs.getBoolean("goalAlways", false) || SystemClock.uptimeMillis() < goalUntil;
                 String s = show ? emu.status : "";
-                if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals work with the USA versions of Secret of Mana, Chrono Trigger and Lufia II";
+                if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals work with the USA versions of Secret of Mana, Chrono Trigger, Lufia II, A Link to the Past and Super Metroid";
                 if (!s.contentEquals(goal.getText())) goal.setText(s);
             }
             ui.postDelayed(this, 300);
@@ -214,7 +216,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
     private void quickLoad() {
         shortcutUsed = true;
-        if (!game.file("quick.state").exists()) { toast("No saved state yet. Press Select + R1 to make one."); return; }
+        if (!game.file("quick.state").exists()) { toast("No saved state yet. Press Select + R to make one."); return; }
         boolean[] ok = new boolean[1];
         emu.postAndWait(() -> ok[0] = emu.loadState("quick.state"));
         toast(ok[0] ? "State loaded" : "The state could not be loaded");
@@ -230,27 +232,23 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private void triggers(boolean lk, boolean la, boolean rk, boolean ra) {
         boolean l = l2Key || l2Axis, r = r2Key || r2Axis;
         l2Key = lk; l2Axis = la; r2Key = rk; r2Axis = ra;
-        if (!l && (lk || la)) goal();
-        if (!r && (rk || ra) && selectHeld) { shortcutUsed = true; fastForward(); }
+        // A trigger that was set as a game button is that button and no shortcut.
+        int lb = buttons.bit(KeyEvent.KEYCODE_BUTTON_L2), rb = buttons.bit(KeyEvent.KEYCODE_BUTTON_R2);
+        if (lb != 0 && l != (lk || la)) press(lb, lk || la);
+        if (rb != 0 && r != (rk || ra)) press(rb, rk || ra);
+        if (lb == 0 && !l && (lk || la)) goal();
+        if (rb == 0 && !r && (rk || ra) && selectHeld) { shortcutUsed = true; fastForward(); }
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         if (menu == null && emu != null) {
             int code = e.getKeyCode();
             boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-            if (code == KeyEvent.KEYCODE_BUTTON_SELECT) { fade(); select(down); return true; }
             if (code == KeyEvent.KEYCODE_BUTTON_L2) { fade(); triggers(down, l2Axis, r2Key, r2Axis); return true; }
             if (code == KeyEvent.KEYCODE_BUTTON_R2) { fade(); triggers(l2Key, l2Axis, down, r2Axis); return true; }
-            int bit = key(code);
-            if (selectHeld && down && e.getRepeatCount() == 0 && (bit == PadView.L || bit == PadView.R)) {
-                swallowed |= bit;
-                if (bit == PadView.R) quickSave(); else quickLoad();
-                return true;
-            }
-            if ((swallowed & bit) != 0) { if (!down) swallowed &= ~bit; return true; }
+            int bit = buttons.bit(code);
             if (bit != 0) {
-                if (down) keys |= bit; else keys &= ~bit;
-                emu.keyPad = keys | stick;
+                if (e.getRepeatCount() == 0) press(bit, down);
                 fade();
                 return true;
             }
@@ -263,24 +261,19 @@ public final class GameActivity extends Activity implements PadView.Listener {
     }
     private int keys;
 
-    private void fade() { if (!pad.faded) { pad.faded = true; pad.invalidate(); } }
-
-    private static int key(int k) {
-        switch (k) {                                    // by position: the bottom button is SNES B
-            case KeyEvent.KEYCODE_BUTTON_A: return PadView.B;
-            case KeyEvent.KEYCODE_BUTTON_B: return PadView.A;
-            case KeyEvent.KEYCODE_BUTTON_X: return PadView.Y;
-            case KeyEvent.KEYCODE_BUTTON_Y: return PadView.X;
-            case KeyEvent.KEYCODE_BUTTON_L1: return PadView.L;
-            case KeyEvent.KEYCODE_BUTTON_R1: return PadView.R;
-            case KeyEvent.KEYCODE_BUTTON_START: return PadView.START;
-            case KeyEvent.KEYCODE_DPAD_UP: return PadView.UP;
-            case KeyEvent.KEYCODE_DPAD_DOWN: return PadView.DOWN;
-            case KeyEvent.KEYCODE_DPAD_LEFT: return PadView.LEFT;
-            case KeyEvent.KEYCODE_DPAD_RIGHT: return PadView.RIGHT;
-            default: return 0;
+    private void press(int bit, boolean down) {
+        if (bit == PadView.SELECT) { select(down); return; }
+        if (selectHeld && down && (bit == PadView.L || bit == PadView.R)) {
+            swallowed |= bit;
+            if (bit == PadView.R) quickSave(); else quickLoad();
+            return;
         }
+        if ((swallowed & bit) != 0) { if (!down) swallowed &= ~bit; return; }
+        if (down) keys |= bit; else keys &= ~bit;
+        emu.keyPad = keys | stick;
     }
+
+    private void fade() { if (!pad.faded) { pad.faded = true; pad.invalidate(); } }
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
         if (emu == null || menu != null || (e.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return super.onGenericMotionEvent(e);
@@ -334,25 +327,32 @@ public final class GameActivity extends Activity implements PadView.Listener {
         Ui.add(l, Ui.row(this, stateButton("Save state", true), stateButton("Load state", false)), 10);
 
         head(l, "Cheats");
-        if (!supported) note(l, "Cheats and markers work with the USA versions of Secret of Mana, Chrono Trigger and Lufia II so far. This game plays without them.");
+        if (!supported) note(l, "Cheats and markers work with the USA versions of Secret of Mana, Chrono Trigger, Lufia II, A Link to the Past and Super Metroid so far. This game plays without them.");
         else {
             Ui.add(l, Ui.toggle(this, Native.gaugeName(), prefs.getBoolean("gauge", false), v -> put("gauge", v)), 8);
-            Ui.add(l, Ui.text(this, "Add money", 16, Ui.TEXT, false), 12);
-            Ui.add(l, Ui.row(this, gold("+1,000", 1000), gold("+10,000", 10000), gold("+100,000", 100000)), 6);
-            Ui.add(l, Ui.text(this, "Add experience to the party", 16, Ui.TEXT, false), 14);
-            Ui.add(l, Ui.row(this, exp("+500", 500), exp("+5,000", 5000), exp("+50,000", 50000)), 6);
-            note(l, Native.expNote());
-            int cur = prefs.getInt("exp", 1);
-            Ui.add(l, Ui.button(this, "Experience multiplier: " + cur + "x", false, () -> {
-                int i = 0;
-                while (i < MULT.length && MULT[i] != cur) i++;
-                prefs.edit().putInt("exp", MULT[(i + 1) % MULT.length]).apply();
-                applySettings(); refreshMenu();
-            }), 12);
+            if (!Native.secondName().isEmpty()) Ui.add(l, Ui.toggle(this, Native.secondName(), prefs.getBoolean("second", false), v -> put("second", v)), 4);
+            String money = Native.moneyName();
+            if (!money.isEmpty()) {
+                String[] n = Native.moneyAmounts().split(",");
+                Ui.add(l, Ui.text(this, "Add " + money, 16, Ui.TEXT, false), 12);
+                Ui.add(l, Ui.row(this, gold(money, n[0]), gold(money, n[1]), gold(money, n[2])), 6);
+            }
+            if (Native.hasExp()) {
+                Ui.add(l, Ui.text(this, "Add experience to the party", 16, Ui.TEXT, false), 14);
+                Ui.add(l, Ui.row(this, exp("+500", 500), exp("+5,000", 5000), exp("+50,000", 50000)), 6);
+                note(l, Native.expNote());
+                int cur = prefs.getInt("exp", 1);
+                Ui.add(l, Ui.button(this, "Experience multiplier: " + cur + "x", false, () -> {
+                    int i = 0;
+                    while (i < MULT.length && MULT[i] != cur) i++;
+                    prefs.edit().putInt("exp", MULT[(i + 1) % MULT.length]).apply();
+                    applySettings(); refreshMenu();
+                }), 12);
+            }
 
             head(l, "Markers");
             Ui.add(l, Ui.toggle(this, "Story (yellow circle)", prefs.getBoolean("story", true), v -> put("story", v)), 8);
-            Ui.add(l, Ui.toggle(this, "Side quests and chests (blue circle)", prefs.getBoolean("side", true), v -> put("side", v)), 4);
+            Ui.add(l, Ui.toggle(this, "Side quests, chests and items (blue circle)", prefs.getBoolean("side", true), v -> put("side", v)), 4);
             Ui.add(l, Ui.toggle(this, "Always show the goal text", prefs.getBoolean("goalAlways", false), v -> prefs.edit().putBoolean("goalAlways", v).apply()), 4);
             int[] st = new int[2];
             String[] title = new String[1];
@@ -386,8 +386,15 @@ public final class GameActivity extends Activity implements PadView.Listener {
             refreshMenu();
         }), 6);
 
+        head(l, "Controller buttons");
+        note(l, "Tap a game button, then press the one you want for it on your controller.");
+        for (int i = 0; i < Buttons.BITS.length; i += 2) Ui.add(l, Ui.row(this, mapButton(i), mapButton(i + 1)), i == 0 ? 8 : 6);
+        Ui.add(l, Ui.row(this, Ui.button(this, "Swap A and B", false, () -> { buttons.swap(0, 1); refreshMenu(); }),
+            Ui.button(this, "Swap X and Y", false, () -> { buttons.swap(2, 3); refreshMenu(); })), 12);
+        Ui.add(l, Ui.button(this, "Back to the usual buttons", false, () -> { buttons.reset(); refreshMenu(); }), 6);
+
         head(l, "Controller shortcuts");
-        note(l, "Select + R1: save state\nSelect + L1: load state\nSelect + R2: fast forward on or off\nL2: show the goal\nBack: open this menu");
+        note(l, "Select + R: save state\nSelect + L: load state\nSelect + R2: fast forward on or off\nL2: show the goal\nBack: open this menu");
 
         head(l, "Saves");
         Ui.add(l, Ui.button(this, "Back up everything", false, () -> create("application/zip", " backup.zip", BACKUP)), 8);
@@ -426,13 +433,48 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
     private void put(String k, boolean v) { prefs.edit().putBoolean(k, v).apply(); applySettings(); }
 
-    private View gold(String s, int n) { return Ui.button(this, s, false, () -> give(() -> Native.addGold(n), s + " money")); }
+    private View gold(String money, String amount) {
+        int n = Integer.parseInt(amount);
+        String s = "+" + String.format(java.util.Locale.US, "%,d", n);
+        return Ui.button(this, s, false, () -> give(() -> Native.addGold(n), s + " " + money));
+    }
     private View exp(String s, int n) { return Ui.button(this, s, false, () -> give(() -> Native.addExp(n), s + " experience")); }
     private interface Give { boolean go(); }
     private void give(Give g, String what) {
         boolean[] ok = new boolean[1];
         emu.postAndWait(() -> ok[0] = g.go());
         toast(ok[0] ? what : "Load or start your game first");
+    }
+
+    private View mapButton(int i) {
+        return Ui.button(this, Buttons.NAMES[i] + ":  " + buttons.keyName(i), false, () -> {
+            TextView t = Ui.text(this, "Press the button on your controller for " + Buttons.NAMES[i] + ".", 17, 0xFF808890, false);
+            int p = Ui.dp(this, 24);
+            t.setPadding(p, p, p, p);
+            t.setFocusable(true); t.setFocusableInTouchMode(true);
+            AlertDialog d = new AlertDialog.Builder(this).setTitle("Set " + Buttons.NAMES[i]).setView(t).setNegativeButton("Cancel", null).create();
+            d.setOnKeyListener((x, code, e) -> {
+                if (!Buttons.allowed(code)) return false;
+                if (e.getAction() == KeyEvent.ACTION_UP) return true;
+                if (e.getRepeatCount() == 0) assign(d, i, code);
+                return true;
+            });
+            t.setOnGenericMotionListener((v, e) -> {                // triggers that are an axis only
+                float l = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
+                float r = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
+                if (l > 0.5f) assign(d, i, KeyEvent.KEYCODE_BUTTON_L2); else if (r > 0.5f) assign(d, i, KeyEvent.KEYCODE_BUTTON_R2);
+                return true;
+            });
+            d.show();
+            t.requestFocus();
+        });
+    }
+
+    private void assign(AlertDialog d, int i, int key) {
+        if (!d.isShowing()) return;
+        buttons.set(i, key);
+        d.dismiss();
+        refreshMenu();
     }
 
     private void step(int i) { emu.postAndWait(() -> Native.setStep(i)); if (i >= 0) toast("Story step set. Choose Automatic to go back."); refreshMenu(); }

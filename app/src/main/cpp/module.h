@@ -5,7 +5,7 @@
 #include <string>
 
 struct Settings {
-    bool fullGauge = false;
+    bool fullGauge = false, second = false;
     int expMultiplier = 1;
     bool story = true, side = true;
 };
@@ -17,6 +17,10 @@ public:
     virtual const char* name() const = 0;
     virtual const char* gaugeName() const = 0;                // text of the gauge cheat
     virtual const char* expNote() const = 0;
+    virtual const char* secondName() const { return ""; }     // another cheat to switch on; empty: none
+    virtual const char* moneyName() const { return "money"; }  // empty: the game has none
+    virtual const char* moneyAmounts() const { return "1000,10000,100000"; }
+    virtual bool hasExp() const { return true; }
     virtual void frame(uint8_t* wram) = 0;
     virtual void draw(uint16_t* fb, int w, int h, int pitchPixels) = 0;
     virtual void reset() = 0;                                 // after loading a state

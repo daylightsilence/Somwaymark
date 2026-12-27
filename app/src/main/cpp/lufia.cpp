@@ -68,6 +68,7 @@ bool inFight(const uint8_t* r) { return r[0xA13] == 0xFF && r[0x6A] == 0x85 && w
 bool Lufia::init(const uint8_t* rom, size_t size) {
     stop();
     inFight_ = false;
+    runs_.clear(); runsOf_ = 0;
     if (size < 0x280000 || rom[0x7FD9] != 1) return false;           // USA
     // The file of event scripts begins with MH, and its first map with PH.
     if (rom[SCRIPTS] != 'M' || rom[SCRIPTS + 1] != 'H') return false;
@@ -108,8 +109,9 @@ void Lufia::walk(Run& out, size_t base, size_t at, const uint8_t* flags, int& bu
         std::vector<size_t> choices;
         bool text = false;
         switch (op) {
-            case 0x00: case 0x02: case 0x11: case 0x18: case 0x19: case 0x42: case 0x5C: case 0x5D: case 0x5E: case 0x83: case 0x84: case 0xA5: return;
+            case 0x00: case 0x02: case 0x11: case 0x18: case 0x19: case 0x42: case 0x5C: case 0x5D: case 0x84: case 0xA5: return;
             case 0x16: out.goes.push_back({b(p), b(p + 1), b(p + 2)}); return;
+            case 0x5E: case 0x83: out.goes.push_back({out.map, -1, b(p)}); return;
             case 0x1A: if (std::find(out.sets.begin(), out.sets.end(), b(p)) == out.sets.end()) out.sets.push_back(b(p)); break;
             case 0x1C: at = jump(p); continue;
             case 0x15: if (flag(flags, b(p))) at = jump(p + 1); else at += 3; continue;
@@ -196,7 +198,8 @@ std::vector<Spot> Lufia::sources(const std::vector<Run>& all, const Run& r, cons
             if (b(p) == r.number - 0x4F) { at.x = b(p + 1) * 16.f + 8; at.y = b(p + 2) * 16.f + 8; at.known = true; break; }
         if (w16(s.ram.data(), 0x5AC) == r.map) {
             float x, y;
-            if (follow(s.ram.data(), r.number, x, y)) { at.x = x; at.y = y; at.known = true; at.id = r.number; }
+            if (!follow(s.ram.data(), r.number, x, y)) return v;    // not here now
+            at.x = x; at.y = y; at.known = true; at.id = r.number;
         }
         v.push_back(at);
     } else if (r.kind == Zone) {
@@ -221,8 +224,8 @@ View Lufia::view(const uint8_t* r) const {
     bool lit = r[0x583] == 0x0F, quiet = !(r[0x99B] & 0x80) && r[0xA13] != 0xFF;
     if (map < 2) {
         v.x = float(w16(r, 0x11E8) & 0xFFF); v.y = float(w16(r, 0x11EA) & 0xFFF);
-        v.camX = v.x - 128; v.camY = v.y - 168;                    // the party stands in the lower half
-        v.show = onWorld(r) && lit && quiet;
+        v.camX = v.x - 128; v.camY = v.y - 111;
+        v.show = onWorld(r) && lit && quiet && r[0x11DE] == 0;      // not while the view is tilted, in the air or under water
         return v;
     }
     v.x = r[0x6BA] * 16.f + 8; v.y = r[0x6E2] * 16.f + 8;
@@ -241,7 +244,7 @@ std::string Lufia::beatTitle(int i) const { return i >= 0 && i < STEPS ? STORY[i
 
 std::vector<Spot> Lufia::goals(int step, const Snapshot& s) const {
     std::vector<Spot> v;
-    auto all = runs(s);
+    const auto& all = known(s);
     for (int i = step; i < STEPS && i < step + 4 && v.empty(); i++)
         for (auto& r : all) if (std::find(r.sets.begin(), r.sets.end(), STORY[i].flag) != r.sets.end())
             for (auto& p : sources(all, r, s, 0)) v.push_back(p);
@@ -250,7 +253,7 @@ std::vector<Spot> Lufia::goals(int step, const Snapshot& s) const {
 
 std::vector<std::pair<std::string, std::vector<Spot>>> Lufia::sideGoals(const Snapshot& s) const {
     std::vector<std::pair<std::string, std::vector<Spot>>> out;
-    auto all = runs(s);
+    const auto& all = known(s);
     for (auto& c : CAPSULES) {
         if (flag(s.ram.data() + FLAGS, c.flag)) continue;
         std::vector<Spot> v;
@@ -261,18 +264,45 @@ std::vector<std::pair<std::string, std::vector<Spot>>> Lufia::sideGoals(const Sn
     return out;
 }
 
+const std::vector<Lufia::Run>& Lufia::known(const Snapshot& s) const {
+    if (runsOf_ != s.number || runs_.empty()) { runs_ = runs(s); runsOf_ = s.number; }
+    return runs_;
+}
+
+// Rows of nine bytes: number, area, how, x, y, map. Map FF is the same map: stairs and ladders.
+bool Lufia::exitRow(int map, int number, Way& t) const {
+    size_t p = table(map, 0x06);
+    if (p) for (int i = 0; i < 200 && b(p) != 0xFF; i++, p += 9) if (b(p) == number) {
+        int to = b(p + 8) == 0xFF ? map : b(p + 8);
+        if (to > 241) return false;
+        t.at.map = map; t.at.x = (b(p + 1) + b(p + 3)) * 8.f; t.at.y = (b(p + 2) + b(p + 4)) * 8.f;
+        t.at.known = b(p + 1) < b(p + 3) && b(p + 2) < b(p + 4) && b(p + 3) != 0xFF && b(p + 4) != 0xFF;   // else only scripts use it
+        t.to.map = to; t.to.x = b(p + 6) * 16.f + 8; t.to.y = b(p + 7) * 16.f + 8;
+        return true;
+    }
+    return false;
+}
+
+// Where the party ends up when a script sends it away, through any scenes that follow.
+void Lufia::arrivals(const std::vector<Run>& all, const Run::Go& g, int from, int depth, std::vector<Spot>& out) const {
+    if (g.story < 0) { Way t; if (exitRow(from, g.place, t)) out.push_back(t.to); return; }
+    bool on = false;
+    if (depth < 6) for (auto& r : all) if (r.kind == Story && r.map == g.map && r.number == g.story)
+        for (auto& n : r.goes) { on = true; arrivals(all, n, r.map, depth + 1, out); }
+    if (!on) { Spot s = place(g.map, g.place); if (g.map <= 241) out.push_back(s); }
+}
+
 std::vector<Way> Lufia::ways(const Spot& at, const Snapshot& s) const {
     std::vector<Way> v;
     size_t p = table(at.map, 0x06);
-    if (p) for (int i = 0; i < 200 && b(p) != 0xFF; i++, p += 9) {
-        int to = b(p + 8);
-        if (to > 241) continue;
-        Way t;
-        t.at.map = at.map; t.at.x = (b(p + 1) + b(p + 3)) * 8.f; t.at.y = (b(p + 2) + b(p + 4)) * 8.f;
-        t.to.map = to; t.to.x = b(p + 6) * 16.f + 8; t.to.y = b(p + 7) * 16.f + 8;
-        v.push_back(t);
-    }
-    (void)s;
+    if (p) for (int i = 0; i < 200 && b(p) != 0xFF; i++, p += 9) { Way t; if (exitRow(at.map, b(p), t) && t.at.known) v.push_back(t); }
+    const auto& all = known(s);
+    for (auto& r : all) if (r.map == at.map && r.kind != Story && !r.goes.empty())
+        for (auto& from : sources(all, r, s, 0)) for (auto& g : r.goes) {
+            std::vector<Spot> to;
+            arrivals(all, g, r.map, 0, to);
+            for (auto& t : to) { Way w; w.at = from; w.to = t; w.cost = from.known ? 10 : 200; v.push_back(w); }
+        }
     return v;
 }
 
@@ -328,7 +358,7 @@ Field Lufia::field(const Spot& at, const Snapshot& s) const {
 }
 
 bool Lufia::follow(const uint8_t* r, int number, float& x, float& y) const {
-    for (int i = 0; i < 40; i++) if (r[0x5FA + i] == number && number != 0xFF) {
+    for (int i = 0; i < 40; i++) if (r[0x5FA + i] == number && number != 0xFF && !(r[0x622 + i] & 4)) {      // 4: hidden
         x = r[0x6BA + i] * 16.f + 8; y = r[0x6E2 + i] * 16.f + 8;
         return true;
     }
@@ -345,7 +375,7 @@ std::vector<Spot> Lufia::chests(const uint8_t* r, int map) const {
         if (bit < 256 && flag(r + 0x93B, bit)) continue;
         size_t p = table(map, 0x26);
         if (p) for (int k = 0; k < 32 && b(p) != 0xFF; k++, p += 4)
-            if (b(p) == number) { Spot s; s.map = map; s.x = b(p + 1) * 16.f + 8; s.y = b(p + 2) * 16.f + 8; v.push_back(s); break; }
+            if (b(p) == number && b(p + 1) != 0xFF) { Spot s; s.map = map; s.x = b(p + 1) * 16.f + 8; s.y = b(p + 2) * 16.f + 8; v.push_back(s); break; }
     }
     return v;
 }

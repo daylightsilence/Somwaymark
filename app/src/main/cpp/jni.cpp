@@ -48,9 +48,9 @@ FN(void, reset)(JNIEnv*, jclass) { H().resetGame(); }
 FN(void, unload)(JNIEnv*, jclass) { H().unload(); }
 
 FN(jboolean, supported)(JNIEnv*, jclass) { return H().supported(); }
-FN(void, settings)(JNIEnv*, jclass, jboolean gauge, jint exp, jboolean story, jboolean side) {
+FN(void, settings)(JNIEnv*, jclass, jboolean gauge, jboolean second, jint exp, jboolean story, jboolean side) {
     auto& s = H().game().settings;
-    s.fullGauge = gauge; s.expMultiplier = exp; s.story = story; s.side = side;
+    s.fullGauge = gauge; s.second = second; s.expMultiplier = exp; s.story = story; s.side = side;
 }
 FN(jboolean, addGold)(JNIEnv*, jclass, jint n) { auto* r = H().wram(); return r && H().game().addGold(r, n); }
 FN(jboolean, addExp)(JNIEnv*, jclass, jint n) { auto* r = H().wram(); return r && H().game().addExp(r, n); }
@@ -59,6 +59,10 @@ FN(jstring, debug)(JNIEnv* e, jclass) { auto* r = H().wram(); return e->NewStrin
 FN(jstring, gameName)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().name()); }
 FN(jstring, gaugeName)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().gaugeName()); }
 FN(jstring, expNote)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().expNote()); }
+FN(jstring, secondName)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().secondName()); }
+FN(jstring, moneyName)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().moneyName()); }
+FN(jstring, moneyAmounts)(JNIEnv* e, jclass) { return e->NewStringUTF(H().game().moneyAmounts()); }
+FN(jboolean, hasExp)(JNIEnv*, jclass) { return H().game().hasExp(); }
 FN(jint, step)(JNIEnv*, jclass) { return H().game().beat(); }
 FN(jint, stepCount)(JNIEnv*, jclass) { return H().game().beatCount(); }
 FN(jstring, stepTitle)(JNIEnv* e, jclass, jint i) { return e->NewStringUTF(H().game().beatTitle(i).c_str()); }

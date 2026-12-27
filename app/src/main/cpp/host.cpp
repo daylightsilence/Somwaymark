@@ -4,7 +4,9 @@
 #include "libretro.h"
 #include "chrono.h"
 #include "lufia.h"
+#include "metroid.h"
 #include "som.h"
+#include "zelda.h"
 
 namespace {
 #define CORE_FUNCS(X) X(retro_set_environment) X(retro_set_video_refresh) X(retro_set_audio_sample) \
@@ -81,17 +83,17 @@ bool Host::loadGame(const uint8_t* rom, size_t size, std::string& error) {
     if (av.timing.fps > 10) fps_ = av.timing.fps;
     loaded_ = true;
     // The first module that knows this ROM looks after it; others play without extras.
+    auto attempt = [&](std::unique_ptr<GameModule> g) {
+        if (supported_) return;
+        game_ = std::move(g);
+        supported_ = game_->init(rom_.data(), rom_.size());
+    };
     supported_ = false;
-    game_ = std::make_unique<Lufia>();
-    supported_ = game_->init(rom_.data(), rom_.size());
-    if (!supported_) {
-        game_ = std::make_unique<Chrono>();
-        supported_ = game_->init(rom_.data(), rom_.size());
-    }
-    if (!supported_) {
-        game_ = std::make_unique<som::Game>();
-        supported_ = game_->init(rom_.data(), rom_.size());
-    }
+    attempt(std::make_unique<Lufia>());
+    attempt(std::make_unique<Chrono>());
+    attempt(std::make_unique<Zelda>());
+    attempt(std::make_unique<Metroid>());
+    attempt(std::make_unique<som::Game>());
     return true;
 }
 

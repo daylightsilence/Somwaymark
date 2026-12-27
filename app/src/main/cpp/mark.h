@@ -17,10 +17,10 @@ inline void markBlend(uint16_t& px, uint32_t rgb, float a) {
 // sx, sy are in a 256 x 224 picture; hi-res frames are scaled. bottom: last line that is free of the
 // game's own display. dot: the plain small ring for map screens, never moved to the edge.
 inline void drawMark(uint16_t* fb, int w, int h, int pitch, float sx, float sy, uint32_t rgb, uint32_t time,
-                     float scale = 1.f, float bottom = 210, bool dot = false) {
+                     float scale = 1.f, float bottom = 210, bool dot = false, float top = 10) {
     if (w < 256 || h < 200) return;
     float kx = w / 256.f, ky = h > 300 ? 2.f : 1.f;
-    const float L = 10, R = 246, T = 10, B = bottom, midY = (T + B) / 2;
+    const float L = 10, R = 246, T = top, B = bottom, midY = (T + B) / 2;
     bool off = !dot && (sx < L || sx > R || sy < T || sy > B);
     float cx = sx, cy = sy;
     if (off) {                                       // slide along the line from the middle to the edge

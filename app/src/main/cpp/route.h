@@ -9,15 +9,15 @@
 #include <vector>
 #include "module.h"
 
-struct Spot { int map = -1; float x = 0, y = 0; bool known = true; int id = -1; };   // pixels; id: who to follow
+struct Spot { int map = -1; float x = 0, y = 0; bool known = true; int id = -1; int extra = 0; };   // pixels; id: who to follow; extra: only a fallback
 struct Way { Spot at, to; int cost = 0; std::string hint; };                         // a way from one map to another
-struct Snapshot { std::vector<uint8_t> ram; };                                       // the console's memory at one moment
+struct Snapshot { std::vector<uint8_t> ram; uint32_t number = 0; };                  // the console's memory at one moment
 using Field = std::function<int(float x, float y)>;                                  // walking cost to a place, in tiles
 
 struct Found {
     bool found = false, here = false, exact = false;
     int cost = 0, goalMap = -1;
-    Spot mark;
+    Spot mark, goal, out;      // out: where the way first leaves the part of the world the party is in
     std::string hint;
 };
 
@@ -26,7 +26,8 @@ struct View {                  // what the picture shows now
     int map = -1;
     float x = 0, y = 0;        // party, pixels
     float camX = 0, camY = 0;  // upper left corner of the picture
-    float bottom = 214;
+    float bottom = 214, top = 10;
+    bool chart = false;        // the game's own map screen is open
 };
 
 class RouteGame : public GameModule {
@@ -60,6 +61,8 @@ protected:
     virtual std::vector<Spot> chests(const uint8_t* wram, int map) const = 0;
     virtual uint32_t storyHash(const uint8_t* wram) const = 0;
     virtual std::string debugExtra(const uint8_t* wram) const = 0;
+    virtual int region(int) const { return 0; }              // parts of the world with a map screen of their own
+    virtual bool chart(const uint8_t*, const Spot&, float&, float&) const { return false; }   // place on that screen
     virtual void begin() {}                                  // before the first search of a game
     void stop();
     uint32_t frames_ = 0;
@@ -80,5 +83,5 @@ private:
     View view_;
     bool storyOn_ = false, sideOn_ = false;
     float storyX_ = 0, storyY_ = 0, sideX_ = 0, sideY_ = 0;
-    std::vector<Spot> chests_;
+    std::vector<Spot> chests_, dots_;
 };

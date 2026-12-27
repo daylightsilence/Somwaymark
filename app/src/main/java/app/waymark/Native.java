@@ -15,7 +15,7 @@ final class Native {
     static native void reset();
     static native void unload();
     static native boolean supported();
-    static native void settings(boolean gauge, int exp, boolean story, boolean side);
+    static native void settings(boolean gauge, boolean second, int exp, boolean story, boolean side);
     static native boolean addGold(int n);
     static native boolean addExp(int n);
     static native String status();
@@ -23,6 +23,10 @@ final class Native {
     static native String gameName();
     static native String gaugeName();
     static native String expNote();
+    static native String secondName();
+    static native String moneyName();
+    static native String moneyAmounts();
+    static native boolean hasExp();
     static native int step();
     static native int stepCount();
     static native String stepTitle(int i);
