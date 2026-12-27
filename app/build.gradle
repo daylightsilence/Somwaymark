@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'app.waymark'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+    defaultConfig {
+        applicationId 'app.waymark'
+        minSdk 26
+        targetSdk 34
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
+        versionName "0.1.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static'; cppFlags '-O2' } }
+    }
+    signingConfigs {
+        // A personal key kept with the source, so each new build installs over the last one.
+        own { storeFile file('keystore/waymark.p12'); storePassword 'waymark'; keyAlias 'waymark'; keyPassword 'waymark'; storeType 'pkcs12' }
+    }
+    buildTypes { release { minifyEnabled false; signingConfig signingConfigs.own } }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_11; targetCompatibility JavaVersion.VERSION_11 }
+    packagingOptions { jniLibs { useLegacyPackaging true } }
+    lint { abortOnError false; checkReleaseBuilds false }
+}

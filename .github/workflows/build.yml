@@ -1,0 +1,51 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Android tools
+        run: |
+          SM=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          (yes || true) | $SM --licenses > /dev/null || true
+          $SM "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
+      - name: Build the Snes9x core
+        run: |
+          git init -q core && cd core
+          git remote add origin https://github.com/snes9xgit/snes9x
+          git fetch -q --depth 1 origin e466fef5b122825090097eb78370638d554fd492
+          git checkout -q FETCH_HEAD
+          cd libretro/jni
+          $ANDROID_HOME/ndk/27.2.12479018/ndk-build -j4 APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-26 APP_LDFLAGS="-Wl,-z,max-page-size=16384"
+          for abi in arm64-v8a armeabi-v7a; do
+            mkdir -p $GITHUB_WORKSPACE/app/src/main/jniLibs/$abi
+            cp ../libs/$abi/libretro.so $GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/libsnes9x.so
+          done
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Signing key
+        env: { KEY: '${{ secrets.WAYMARK_KEY }}' }
+        run: |
+          mkdir -p app/keystore
+          if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > app/keystore/waymark.p12
+          else
+            echo "::warning::No WAYMARK_KEY secret: using a throwaway key, so later builds cannot install over this one."
+            keytool -genkeypair -keystore app/keystore/waymark.p12 -storetype pkcs12 -storepass waymark -alias waymark -keyalg RSA -keysize 2048 -validity 14000 -dname "CN=Waymark"
+          fi
+      - name: Build the APK
+        run: gradle --no-daemon assembleRelease
+      - name: Publish it as a release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk waymark.apk
+          gh release create "build-${{ github.run_number }}" waymark.apk --title "Waymark build ${{ github.run_number }}" --notes "Tap waymark.apk to download and install."

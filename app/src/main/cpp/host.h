@@ -1,0 +1,37 @@
+// Runs a libretro SNES core and keeps its last picture and sound.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "som.h"
+
+class Host {
+public:
+    static Host& get();
+    bool openCore(const char* path, std::string& error);
+    bool loadGame(const uint8_t* rom, size_t size, std::string& error);
+    void run(uint32_t pad);
+    void unload();
+    bool loaded() const { return loaded_; }
+    double sampleRate() const { return rate_; }
+    double fps() const { return fps_; }
+    std::vector<uint8_t> saveState();
+    bool loadState(const uint8_t* d, size_t n);
+    std::vector<uint8_t> sram();
+    void setSram(const uint8_t* d, size_t n);
+    void resetGame();
+    uint8_t* wram();
+    std::vector<uint16_t> picture;           // RGB565, tightly packed
+    int width = 0, height = 0;
+    std::vector<int16_t> sound;              // stereo, for the last run()
+    som::Game game;
+    // libretro callbacks
+    void video(const void* data, unsigned w, unsigned h, size_t pitch);
+    bool environment(unsigned cmd, void* data);
+    uint32_t pad = 0;
+private:
+    void* lib_ = nullptr;
+    bool loaded_ = false, inited_ = false;
+    double rate_ = 32040, fps_ = 60.0988;
+    std::vector<uint8_t> rom_;
+};

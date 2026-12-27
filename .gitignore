@@ -1,0 +1,10 @@
+core/
+build/
+.gradle/
+.cxx/
+*.apk
+app/src/main/jniLibs/
+*.sfc
+*.smc
+*.srm
+app/keystore/

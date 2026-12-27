@@ -1,0 +1,391 @@
+package app.waymark;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+/** Plays one game and shows the in-game menu. */
+public final class GameActivity extends Activity implements PadView.Listener {
+    private static final int[] MULT = {1, 2, 4, 8, 16};
+    private static final int PATCH = 2;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private SharedPreferences prefs;
+    private Library.Game game;
+    private Emulator emu;
+    private ScreenView screen;
+    private PadView pad;
+    private TextView goal;
+    private FrameLayout root;
+    private ScrollView menu;
+    private boolean supported, restartNeeded, choosing;
+    private int stick;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        game = Library.open(this, getIntent().getStringExtra("id"));
+        if (game == null) { finish(); return; }
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 28)
+            getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF000000);
+        screen = new ScreenView(this);
+        root.addView(screen);
+        goal = Ui.text(this, "", 15, Ui.TEXT, true);
+        goal.setShadowLayer(4, 0, 1, 0xFF000000);
+        goal.setGravity(Gravity.CENTER);
+        root.addView(goal);
+        pad = new PadView(this, this);
+        root.addView(pad);
+        setContentView(root);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            int l, t, r, bt;
+            if (Build.VERSION.SDK_INT >= 28 && in.getDisplayCutout() != null) {
+                l = in.getDisplayCutout().getSafeInsetLeft(); t = in.getDisplayCutout().getSafeInsetTop();
+                r = in.getDisplayCutout().getSafeInsetRight(); bt = in.getDisplayCutout().getSafeInsetBottom();
+            } else { l = t = r = bt = 0; }
+            insetTop = t; insetLeft = l; insetRight = r; insetBottom = bt;
+            pad.setInsets(l, t, r, bt); arrange();
+            return in;
+        });
+        arrange();
+        boot();
+    }
+    private int insetTop, insetLeft, insetRight, insetBottom;
+
+    private void boot() {
+        emu = new Emulator(game, screen);
+        try {
+            emu.start(new File(getApplicationInfo().nativeLibraryDir));
+        } catch (IOException | UnsatisfiedLinkError e) {
+            emu = null;
+            new AlertDialog.Builder(this).setTitle("The game could not start").setMessage(e.getMessage())
+                .setOnDismissListener(d -> finish()).setPositiveButton("OK", null).show();
+            return;
+        }
+        supported = Native.supported();
+        screen.emulator = emu;
+        screen.crt = prefs.getInt("crt", 1);
+        applySettings();
+        restartNeeded = false;
+        if (game.file("auto.state").exists()) {
+            choosing = true;
+            new AlertDialog.Builder(this).setTitle("Continue where you left off?")
+                .setPositiveButton("Continue", (d, w) -> emu.post(() -> emu.loadState("auto.state")))
+                .setNegativeButton("Start from title", null)
+                .setOnDismissListener(d -> { choosing = false; resumeGame(); }).show();
+        } else resumeGame();
+        if (!supported && game.name.toLowerCase(java.util.Locale.ROOT).contains("mana"))
+            toast("Markers and cheats need the USA version of Secret of Mana");
+    }
+
+    private void resumeGame() { if (emu != null && menu == null && !choosing && hasWindowFocus()) emu.setPaused(false); }
+
+    private void applySettings() {
+        boolean gauge = prefs.getBoolean("gauge", false), story = prefs.getBoolean("story", true), side = prefs.getBoolean("side", true);
+        int exp = prefs.getInt("exp", 1);
+        emu.post(() -> Native.settings(gauge, exp, story, side));
+    }
+
+    // ---- layout --------------------------------------------------------------------------
+
+    private void arrange() {
+        int w = getResources().getDisplayMetrics().widthPixels;
+        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        screen.wholeScreen = land;
+        FrameLayout.LayoutParams p;
+        if (land) p = new FrameLayout.LayoutParams(-1, -1);
+        else {
+            p = new FrameLayout.LayoutParams(-1, Math.round(w * 224f * 7 / (256 * 8)));
+            p.topMargin = insetTop;
+        }
+        screen.setLayoutParams(p);
+        FrameLayout.LayoutParams g = new FrameLayout.LayoutParams(-1, -2);
+        int m = Ui.dp(this, 12);
+        if (land) { g.leftMargin = insetLeft + w / 5; g.rightMargin = insetRight + w / 5 + Ui.dp(this, 90); g.topMargin = insetTop + Ui.dp(this, 6); }
+        else { g.leftMargin = g.rightMargin = m; g.topMargin = p.topMargin + p.height + m; }
+        goal.setLayoutParams(g);
+        goal.setMaxLines(land ? 2 : 4);
+    }
+
+    @Override public void onConfigurationChanged(Configuration c) { super.onConfigurationChanged(c); arrange(); }
+
+    @Override public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has) {
+            root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            resumeGame();
+        } else if (emu != null) emu.setPaused(true);
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (emu != null) {
+                String s = prefs.getBoolean("goal", true) ? emu.status : "";
+                if (!s.contentEquals(goal.getText())) goal.setText(s);
+            }
+            ui.postDelayed(this, 300);
+        }
+    };
+
+    @Override protected void onResume() { super.onResume(); screen.onResume(); ui.post(tick); }
+
+    @Override protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(tick);
+        screen.onPause();
+        if (emu != null) {
+            emu.setPaused(true);
+            Emulator e = emu;
+            e.postAndWait(() -> { e.saveSram(); if (!choosing) e.saveState("auto.state"); });
+        }
+    }
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if (emu != null) { screen.emulator = null; emu.shutdown(); emu = null; }
+    }
+
+    // ---- input ---------------------------------------------------------------------------
+
+    @Override public void pad(int bits) { if (emu != null) emu.touchPad = bits; }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (menu == null && emu != null) {
+            int bit = key(e.getKeyCode());
+            if (bit != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) keys |= bit; else keys &= ~bit;
+                emu.keyPad = keys | stick;
+                if (!pad.faded) { pad.faded = true; pad.invalidate(); }
+                return true;
+            }
+            if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_MODE || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBR) {
+                if (e.getAction() == KeyEvent.ACTION_UP) menu();
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+    private int keys;
+
+    private static int key(int k) {
+        switch (k) {                                    // by position: the bottom button is SNES B
+            case KeyEvent.KEYCODE_BUTTON_A: return PadView.B;
+            case KeyEvent.KEYCODE_BUTTON_B: return PadView.A;
+            case KeyEvent.KEYCODE_BUTTON_X: return PadView.Y;
+            case KeyEvent.KEYCODE_BUTTON_Y: return PadView.X;
+            case KeyEvent.KEYCODE_BUTTON_L1: case KeyEvent.KEYCODE_BUTTON_L2: return PadView.L;
+            case KeyEvent.KEYCODE_BUTTON_R1: case KeyEvent.KEYCODE_BUTTON_R2: return PadView.R;
+            case KeyEvent.KEYCODE_BUTTON_START: return PadView.START;
+            case KeyEvent.KEYCODE_BUTTON_SELECT: return PadView.SELECT;
+            case KeyEvent.KEYCODE_DPAD_UP: return PadView.UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return PadView.DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return PadView.LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return PadView.RIGHT;
+            default: return 0;
+        }
+    }
+
+    @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (emu == null || menu != null || (e.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return super.onGenericMotionEvent(e);
+        float x = e.getAxisValue(MotionEvent.AXIS_HAT_X), y = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        if (Math.abs(x) < 0.5f) x = e.getAxisValue(MotionEvent.AXIS_X);
+        if (Math.abs(y) < 0.5f) y = e.getAxisValue(MotionEvent.AXIS_Y);
+        stick = (x < -0.45f ? PadView.LEFT : x > 0.45f ? PadView.RIGHT : 0) | (y < -0.45f ? PadView.UP : y > 0.45f ? PadView.DOWN : 0);
+        emu.keyPad = keys | stick;
+        if (stick != 0 && !pad.faded) { pad.faded = true; pad.invalidate(); }
+        return true;
+    }
+
+    @Override public void onBackPressed() { if (menu != null) closeMenu(); else menu(); }
+
+    // ---- menu ----------------------------------------------------------------------------
+
+    @Override public void menu() {
+        if (emu == null || menu != null) return;
+        emu.setPaused(true);
+        emu.touchPad = 0; emu.keyPad = 0; keys = 0;
+        showMenu(0);
+    }
+
+    private void closeMenu() {
+        if (menu == null) return;
+        root.removeView(menu);
+        menu = null;
+        if (restartNeeded) { restartWithPatches(); return; }
+        resumeGame();
+    }
+
+    private void refreshMenu() { if (menu != null) { int y = menu.getScrollY(); root.removeView(menu); showMenu(y); } }
+
+    private void head(LinearLayout l, String s) { Ui.add(l, Ui.text(this, s, 20, Ui.YELLOW, true), 26); }
+    private void note(LinearLayout l, String s) { Ui.add(l, Ui.text(this, s, 14, Ui.DIM, false), 6); }
+
+    private void showMenu(int scroll) {
+        menu = new ScrollView(this);
+        menu.setBackgroundColor(0xF014181F);
+        menu.setClickable(true);
+        LinearLayout l = Ui.column(this);
+        int p = Ui.dp(this, 20);
+        l.setPadding(p + insetLeft, p + insetTop, p + insetRight, p * 2 + insetBottom);
+        menu.addView(l);
+
+        Ui.add(l, Ui.button(this, "Resume", true, this::closeMenu), 0);
+        Ui.add(l, Ui.row(this, stateButton("Save state", true), stateButton("Load state", false)), 10);
+
+        head(l, "Cheats");
+        if (!supported) note(l, "Cheats and markers need the USA version of Secret of Mana. This game plays without them.");
+        else {
+            Ui.add(l, Ui.toggle(this, "Every attack at 100%", prefs.getBoolean("gauge", false), v -> put("gauge", v)), 8);
+            Ui.add(l, Ui.text(this, "Add money (GP)", 16, Ui.TEXT, false), 12);
+            Ui.add(l, Ui.row(this, gold("+1,000", 1000), gold("+10,000", 10000), gold("+100,000", 100000)), 6);
+            Ui.add(l, Ui.text(this, "Add experience to the party", 16, Ui.TEXT, false), 14);
+            Ui.add(l, Ui.row(this, exp("+500", 500), exp("+5,000", 5000), exp("+50,000", 50000)), 6);
+            note(l, "Level ups arrive after the next enemy you defeat.");
+            int cur = prefs.getInt("exp", 1);
+            Ui.add(l, Ui.button(this, "Experience multiplier: " + cur + "x", false, () -> {
+                int i = 0;
+                while (i < MULT.length && MULT[i] != cur) i++;
+                prefs.edit().putInt("exp", MULT[(i + 1) % MULT.length]).apply();
+                applySettings(); refreshMenu();
+            }), 12);
+
+            head(l, "Markers");
+            Ui.add(l, Ui.toggle(this, "Story (yellow circle)", prefs.getBoolean("story", true), v -> put("story", v)), 8);
+            Ui.add(l, Ui.toggle(this, "Side quests and chests (blue circle)", prefs.getBoolean("side", true), v -> put("side", v)), 4);
+            Ui.add(l, Ui.toggle(this, "Show the goal as text", prefs.getBoolean("goal", true), v -> prefs.edit().putBoolean("goal", v).apply()), 4);
+            int[] st = new int[2];
+            String[] title = new String[1];
+            emu.postAndWait(() -> { st[0] = Native.step(); st[1] = Native.stepCount(); title[0] = Native.stepTitle(st[0]); });
+            Ui.add(l, Ui.text(this, "Story step " + Math.min(st[0] + 1, st[1]) + " of " + st[1] + ": " + title[0], 16, Ui.TEXT, false), 14);
+            Ui.add(l, Ui.row(this, Ui.button(this, "Previous", false, () -> step(Math.max(0, st[0] - 1))),
+                Ui.button(this, "Automatic", false, () -> step(-1)), Ui.button(this, "Next", false, () -> step(st[0] + 1))), 8);
+            note(l, "Change the step only if the marker shows the wrong part of the story.");
+            Ui.add(l, Ui.row(this, Ui.button(this, "Set marker where I stand", false, () -> pin(true)), Ui.button(this, "Undo my marker", false, () -> pin(false))), 10);
+            Ui.add(l, Ui.button(this, "Copy marker details", false, () -> {
+                String[] d = new String[1];
+                emu.postAndWait(() -> d[0] = Native.debug());
+                ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("marker", d[0]));
+                toast("Copied. Paste it to Claude if a marker is wrong.");
+            }), 10);
+        }
+
+        head(l, "Picture and speed");
+        String[] crt = {"Off", "Soft", "Strong"};
+        Ui.add(l, Ui.button(this, "CRT filter: " + crt[screen.crt], false, () -> {
+            screen.crt = (screen.crt + 1) % 3;
+            prefs.edit().putInt("crt", screen.crt).apply();
+            screen.requestRender(); refreshMenu();
+        }), 8);
+        Ui.add(l, Ui.button(this, "Game speed: " + emu.speed + "x", false, () -> { emu.speed = emu.speed >= 4 ? 1 : emu.speed * 2; refreshMenu(); }), 10);
+
+        head(l, "Mods");
+        note(l, "Add IPS or BPS patch files. Changing mods restarts the game from its last in-game save.");
+        for (File f : Library.patches(game)) {
+            String n = f.getName();
+            boolean on = n.endsWith(".on");
+            String base = n.replaceAll("\\.(on|off)$", "");
+            Ui.add(l, Ui.toggle(this, base, on, v -> {
+                File now = new File(f.getParentFile(), base + (v ? ".off" : ".on"));
+                now.renameTo(new File(f.getParentFile(), base + (v ? ".on" : ".off")));
+                restartNeeded = true;
+            }), 6);
+            Ui.add(l, Ui.button(this, "Delete " + base, false, () -> { Library.delete(new File(f.getParentFile(), base + ".on")); Library.delete(new File(f.getParentFile(), base + ".off")); restartNeeded = true; refreshMenu(); }), 4);
+        }
+        Ui.add(l, Ui.button(this, "Add a mod", false, () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PATCH)), 10);
+
+        head(l, "Game");
+        Ui.add(l, Ui.row(this, Ui.button(this, "Reset", false, () -> confirm("Reset the game?", "Anything since your last save is lost.", () -> { emu.post(Native::reset); closeMenu(); })),
+            Ui.button(this, "Quit", false, this::finish)), 8);
+        root.addView(menu, new FrameLayout.LayoutParams(-1, -1));
+        menu.post(() -> { if (menu != null) menu.scrollTo(0, scroll); });
+    }
+
+    private void put(String k, boolean v) { prefs.edit().putBoolean(k, v).apply(); applySettings(); }
+
+    private View gold(String s, int n) { return Ui.button(this, s, false, () -> give(() -> Native.addGold(n), s + " GP")); }
+    private View exp(String s, int n) { return Ui.button(this, s, false, () -> give(() -> Native.addExp(n), s + " experience")); }
+    private interface Give { boolean go(); }
+    private void give(Give g, String what) {
+        boolean[] ok = new boolean[1];
+        emu.postAndWait(() -> ok[0] = g.go());
+        toast(ok[0] ? what : "Load or start your game first");
+    }
+
+    private void step(int i) { emu.postAndWait(() -> Native.setStep(i)); if (i >= 0) toast("Story step set. Choose Automatic to go back."); refreshMenu(); }
+
+    private void pin(boolean set) {
+        boolean[] ok = {true};
+        String[] all = new String[1];
+        emu.postAndWait(() -> { if (set) ok[0] = Native.pin(); else Native.clearPin(); all[0] = Native.pins(); });
+        try { if (all[0] != null) Library.write(game.file("pins.txt"), all[0].getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { ok[0] = false; }
+        toast(!ok[0] ? "Load or start your game first" : set ? "This step's marker is now where you stand" : "Back to the built-in marker");
+    }
+
+    private View stateButton(String s, boolean save) {
+        return Ui.button(this, s, false, () -> {
+            String[] names = new String[4];
+            for (int i = 0; i < 4; i++) {
+                File f = game.file("slot" + (i + 1) + ".state");
+                names[i] = "Slot " + (i + 1) + (f.exists() ? "  " + android.text.format.DateFormat.format("MMM d, h:mm a", f.lastModified()) : "  empty");
+            }
+            new AlertDialog.Builder(this).setTitle(s).setItems(names, (d, i) -> {
+                String n = "slot" + (i + 1) + ".state";
+                if (!save && !game.file(n).exists()) { toast("That slot is empty"); return; }
+                boolean[] ok = new boolean[1];
+                emu.postAndWait(() -> ok[0] = save ? emu.saveState(n) : emu.loadState(n));
+                toast(ok[0] ? (save ? "Saved" : "Loaded") : "That did not work");
+                if (ok[0]) closeMenu();
+            }).show();
+        });
+    }
+
+    private void confirm(String t, String m, Runnable r) {
+        new AlertDialog.Builder(this).setTitle(t).setMessage(m).setNegativeButton("Cancel", null).setPositiveButton("OK", (d, w) -> r.run()).show();
+    }
+
+    private void restartWithPatches() {
+        screen.emulator = null;
+        emu.shutdown();
+        game.file("auto.state").delete();              // states belong to the unpatched code
+        boot();
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != PATCH || res != RESULT_OK || data == null || data.getData() == null) return;
+        try {
+            Library.importPatch(this, game, data.getData());
+            restartNeeded = true;
+            toast("Mod added. It starts when you resume.");
+            refreshMenu();
+        } catch (IOException e) { Ui.alert(this, "The mod was not added", e.getMessage()); }
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+}

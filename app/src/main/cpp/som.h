@@ -1,0 +1,159 @@
+// Secret of Mana (USA) support: cheats, story tracking, route finding and markers.
+// Pure logic, no Android or emulator dependency: it is handed the ROM bytes and the
+// console's 128 KiB of work RAM.
+#pragma once
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace som {
+
+using Flags = std::array<uint8_t, 256>;
+
+struct Pos { int map = -1, x = 0, y = 0, layer = 0; };   // tile coordinates
+
+// What a script can do, as far as the markers care.
+struct ScriptInfo {
+    std::vector<int> warps;       // door ids; 0x10000|n = world map spot n
+    std::vector<uint8_t> writes;  // event flags the script changes
+    bool mayStay = false;         // some path through the script ends without a warp
+};
+
+struct Entity { int flag, lo, hi, x, y, layer, type, event; };
+
+struct MapGrid {
+    int w = 0, h = 0, w2 = 0, h2 = 0, base = 0xC0, entry = 0;
+    std::vector<uint8_t> tiles[2];           // 128 x 128 each
+    std::array<uint32_t, 256> attr[2]{};     // b0 | b1<<8 | b2<<16 | b3<<24
+    bool ok = false;
+};
+
+class Rom {
+public:
+    bool load(const uint8_t* data, size_t size);
+    bool valid() const { return valid_; }
+    uint8_t b(uint32_t a) const { size_t o = a & 0x1FFFFF; return o < d_.size() ? d_[o] : 0; }
+    int w(uint32_t a) const { return b(a) | b(a + 1) << 8; }
+    std::vector<int> triggers(int map) const;            // trigger words, entry trigger included
+    std::vector<Entity> entities(int map) const;
+    ScriptInfo script(int event, const Flags* flags) const;
+    Pos door(int id) const;
+    int landing(int cell) const;                         // map reached by landing in a 256 px cell
+    Pos landingPos(int cell) const;
+    MapGrid grid(int map, const Flags& flags) const;
+    int headerByte3(int map) const;
+private:
+    std::vector<uint8_t> d_;
+    bool valid_ = false;
+    void piece(int id, uint8_t* mem, int dest, int& w, int& h) const;
+};
+
+struct Goal {
+    std::string title;
+    std::vector<int> maps;
+    std::vector<int> flags;      // scripts that change one of these are what we look for
+    std::vector<int> bosses;     // maps whose boss must be beaten
+};
+
+struct Route {
+    bool found = false;
+    int cost = 0;
+    bool here = false;           // the goal itself is on the current map
+    bool exact = false;          // the goal's position is known, not only its map
+    int event = -1;              // event of the goal object, to follow it when it walks
+    int trigger = -1;            // trigger list index of the exit to take
+    bool returnTile = false;     // leave through a "back outside" tile
+    bool viaObject = false;      // the way on is a person or object (a cannon, a ferry)
+    int x = 0, y = 0, layer = 0; // tile to mark on the current map
+    int goalMap = -1;
+    std::vector<int> flyCells;   // world cells to land in when Flammie is the way
+};
+
+struct Settings {
+    bool fullGauge = false;
+    int expMultiplier = 1;
+    bool story = true, side = true;
+};
+
+class Game {
+public:
+    ~Game();
+    bool init(const uint8_t* rom, size_t size);
+    bool supported() const { return rom_.valid(); }
+    void frame(uint8_t* wram);                                 // once per emulated frame, before drawing
+    void draw(uint16_t* fb, int w, int h, int pitchPixels);    // RGB565
+    void reset();                                              // after loading a state
+    bool addGold(uint8_t* wram, int amount);
+    bool addExp(uint8_t* wram, int amount);
+    std::string status();                                      // objective text for the UI
+    std::string debugInfo(const uint8_t* wram);
+    int beat() const { return beatShown_; }
+    void setBeat(int index);                                   // -1 = automatic
+    void refreshBeat(const uint8_t* wram) { if (rom_.valid()) beatShown_ = currentBeat(wram); }
+    bool automatic() const { return forced_ < 0; }
+    std::string beatTitle(int index) const;
+    int beatCount() const;
+    bool pinHere(const uint8_t* wram);                         // correct the current step's marker
+    void clearPin();
+    std::string pins();
+    void loadPins(const std::string& text);
+    Settings settings;
+
+    // exposed for tests
+    int currentBeat(const uint8_t* wram) const;
+    Route find(const Pos& from, const MapGrid& live, const Pos& saved, const Goal& goal, const Flags& flags,
+               bool strict, bool air) const;
+    const Rom& rom() const { return rom_; }
+
+private:
+    struct Marker { bool on = false; int x = 0, y = 0, layer = 0, event = -1; bool chest = false; };
+    struct Shot { Pos from; MapGrid live; Pos saved; Flags flags; Goal story; std::vector<Goal> sides;
+                  bool wantStory, wantSide, flammie; Pos pin; bool hasPin; };
+    struct Result { Route story, side; std::string sideTitle; };
+
+    Goal goalFor(int beat, const Flags& f) const;
+    std::vector<Goal> sideGoals(const uint8_t* wram) const;
+    bool bossBeaten(int map, const Flags& f, bool& known) const;
+    void startSearch(const uint8_t* wram, const Pos& p);
+    void work(std::shared_ptr<Shot> s, uint32_t ticket);
+    static MapGrid liveGrid(const uint8_t* wram, int base, int entry);
+    void drawMark(uint16_t* fb, int w, int h, int pitch, float sx, float sy, uint32_t rgb, float scale) const;
+
+    Rom rom_;
+    int forced_ = -1, beatShown_ = 0;
+    // cheats
+    uint32_t lastExp_[3] = {0, 0, 0};
+    bool expValid_ = false;
+    int expMap_ = -1;
+    // search
+    std::mutex m_;
+    std::thread worker_;
+    std::atomic<bool> busy_{false};
+    std::atomic<uint32_t> ticket_{0};
+    Result result_;
+    uint32_t key_ = 0;
+    int resultMap_ = -1;
+    // per frame picture state
+    uint32_t frames_ = 0;
+    bool field_ = false, flying_ = false;
+    int camX_ = 0, camY_ = 0, cam2X_ = 0, cam2Y_ = 0, mapW_ = 0, mapH_ = 0;
+    float arrowX_ = 0, arrowY_ = 0, sideArrowX_ = 0, sideArrowY_ = 0;
+    bool arrow_ = false, sideArrow_ = false;
+    Marker story_;
+    std::vector<Marker> sides_;
+    bool flammieOwned_ = false;
+    struct Pin { int beat; Pos p; };
+    std::vector<Pin> pins_;
+    std::string status_;
+};
+
+// Grid search: cost from a tile to every tile. Solid tiles are expensive rather than
+// impossible, because jumps, whip posts, bushes and locked doors all look solid.
+std::vector<int> flood(const MapGrid& g, int x, int y, int layer);
+
+}  // namespace som

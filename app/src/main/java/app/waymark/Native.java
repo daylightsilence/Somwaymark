@@ -1,0 +1,32 @@
+package app.waymark;
+
+import java.nio.ByteBuffer;
+
+final class Native {
+    static { System.loadLibrary("waymark"); }
+    static native String load(String core, byte[] rom);
+    static native int run(int pad, ByteBuffer out);
+    static native int sound(short[] out);
+    static native double sampleRate();
+    static native byte[] saveState();
+    static native boolean loadState(byte[] d);
+    static native byte[] sram();
+    static native void setSram(byte[] d);
+    static native void reset();
+    static native void unload();
+    static native boolean supported();
+    static native void settings(boolean gauge, int exp, boolean story, boolean side);
+    static native boolean addGold(int n);
+    static native boolean addExp(int n);
+    static native String status();
+    static native String debug();
+    static native int step();
+    static native int stepCount();
+    static native String stepTitle(int i);
+    static native void setStep(int i);
+    static native boolean pin();
+    static native void clearPin();
+    static native String pins();
+    static native void loadPins(String s);
+    private Native() {}
+}
