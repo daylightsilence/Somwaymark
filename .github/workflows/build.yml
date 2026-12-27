@@ -33,15 +33,9 @@ jobs:
           done
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
-      - name: Signing key
-        env: { KEY: '${{ secrets.WAYMARK_KEY }}' }
+      - name: Check the signing key
         run: |
-          mkdir -p app/keystore
-          if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > app/keystore/waymark.p12
-          else
-            echo "::warning::No WAYMARK_KEY secret: using a throwaway key, so later builds cannot install over this one."
-            keytool -genkeypair -keystore app/keystore/waymark.p12 -storetype pkcs12 -storepass waymark -alias waymark -keyalg RSA -keysize 2048 -validity 14000 -dname "CN=Waymark"
-          fi
+          keytool -list -v -keystore app/keystore/waymark.p12 -storepass waymark | grep -q "SHA256: 58:75:E1:A7:74:CF:22:2C:" || { echo "::error::The permanent signing key is missing or different."; exit 1; }
       - name: Build the APK
         run: gradle --no-daemon assembleRelease
       - name: Publish it as a release
