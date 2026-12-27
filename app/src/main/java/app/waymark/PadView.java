@@ -13,13 +13,13 @@ import android.view.View;
 final class PadView extends View {
     static final int B = 1, Y = 1 << 1, SELECT = 1 << 2, START = 1 << 3, UP = 1 << 4, DOWN = 1 << 5, LEFT = 1 << 6, RIGHT = 1 << 7,
         A = 1 << 8, X = 1 << 9, L = 1 << 10, R = 1 << 11;
-    interface Listener { void pad(int bits); void menu(); }
+    interface Listener { void pad(int bits); void goal(); }
 
     private final Listener listener;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
     private float padX, padY, padR, btnX, btnY, btnR, small;
-    private final RectF rl = new RectF(), rr = new RectF(), rs = new RectF(), rt = new RectF(), rm = new RectF();
+    private final RectF rl = new RectF(), rr = new RectF(), rs = new RectF(), rt = new RectF(), rg = new RectF();
     private int bits;
     boolean faded;                 // a real controller is in use
     private int insetL, insetT, insetR, insetB;
@@ -53,8 +53,8 @@ final class PadView extends View {
         float bw = 72 * dp, mid = w / 2f, by = portrait ? Math.min(b - 48 * dp, cy + padR + 18 * dp) : b - 44 * dp;
         if (portrait) { rs.set(mid - bw - 8 * dp, by, mid - 8 * dp, by + 48 * dp); rt.set(mid + 8 * dp, by, mid + bw + 8 * dp, by + 48 * dp); }
         else { rs.set(padX + padR + 8 * dp, b - 48 * dp, padX + padR + 8 * dp + bw, b); rt.set(btnX - padR - 8 * dp - bw, b - 48 * dp, btnX - padR - 8 * dp, b); }
-        if (portrait) rm.set(mid - 40 * dp, sy, mid + 40 * dp, sy + sh);
-        else rm.set(rr.left - 12 * dp - 80 * dp, sy, rr.left - 12 * dp, sy + sh);
+        if (portrait) rg.set(mid - 40 * dp, sy, mid + 40 * dp, sy + sh);
+        else rg.set(rr.left - 12 * dp - 80 * dp, sy, rr.left - 12 * dp, sy + sh);
     }
 
     @Override protected void onDraw(Canvas c) {
@@ -75,8 +75,8 @@ final class PadView extends View {
             button(c, btnX, btnY + d, B, "B"); button(c, btnX + d, btnY, A, "A");
             button(c, btnX - d, btnY, Y, "Y"); button(c, btnX, btnY - d, X, "X");
             pill(c, rl, L, "L", a); pill(c, rr, R, "R", a); pill(c, rs, SELECT, "SELECT", a); pill(c, rt, START, "START", a);
+            pill(c, rg, 0, "GOAL", a);
         }
-        pill(c, rm, 0, "MENU", 150);
     }
 
     private void fill(Canvas c, float x, float y, float r, int bit, int alpha) {
@@ -100,8 +100,8 @@ final class PadView extends View {
         int act = e.getActionMasked(), up = act == MotionEvent.ACTION_POINTER_UP ? e.getActionIndex() : -1;
         if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
             int i = e.getActionIndex();
-            if (rm.contains(e.getX(i), e.getY(i))) { set(0); listener.menu(); return true; }
             if (faded) { faded = false; invalidate(); return true; }
+            if (rg.contains(e.getX(i), e.getY(i))) listener.goal();
         }
         int now = 0;
         if (act != MotionEvent.ACTION_UP && act != MotionEvent.ACTION_CANCEL)

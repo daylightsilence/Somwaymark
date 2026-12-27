@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -88,7 +89,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         }
         supported = Native.supported();
         screen.emulator = emu;
-        screen.crt = prefs.getInt("crt", 1);
+        screen.crt = prefs.getInt("picture", 0);
         applySettings();
         restartNeeded = false;
         if (game.file("auto.state").exists()) {
@@ -98,6 +99,10 @@ public final class GameActivity extends Activity implements PadView.Listener {
                 .setNegativeButton("Start from title", null)
                 .setOnDismissListener(d -> { choosing = false; resumeGame(); }).show();
         } else resumeGame();
+        if (!prefs.getBoolean("backHint", false)) {
+            prefs.edit().putBoolean("backHint", true).apply();
+            Toast.makeText(this, "Press Back to open the menu", Toast.LENGTH_LONG).show();
+        }
         if (!supported && game.name.toLowerCase(java.util.Locale.ROOT).contains("mana"))
             toast("Markers and cheats need the USA version of Secret of Mana");
     }
@@ -145,7 +150,9 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (emu != null) {
-                String s = prefs.getBoolean("goal", true) ? emu.status : "";
+                boolean show = prefs.getBoolean("goalAlways", false) || SystemClock.uptimeMillis() < goalUntil;
+                String s = show ? emu.status : "";
+                if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals need the USA version of Secret of Mana";
                 if (!s.contentEquals(goal.getText())) goal.setText(s);
             }
             ui.postDelayed(this, 300);
@@ -174,13 +181,77 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
     @Override public void pad(int bits) { if (emu != null) emu.touchPad = bits; }
 
+    /** Shows the goal for a few seconds; pressing again hides it. */
+    @Override public void goal() {
+        long now = SystemClock.uptimeMillis();
+        goalUntil = now < goalUntil ? 0 : now + 6000;
+        ui.removeCallbacks(tick);
+        tick.run();
+    }
+    private long goalUntil;
+
+    // Select is held back until it is clear whether it starts a shortcut. Let go of it alone and
+    // the game gets a normal Select press.
+    private boolean selectHeld, shortcutUsed, r2Key, r2Axis, l2Key, l2Axis;
+    private int swallowed;
+
+    private void select(boolean down) {
+        if (down == selectHeld) return;
+        selectHeld = down;
+        if (down) { shortcutUsed = false; return; }
+        if (shortcutUsed) return;
+        keys |= PadView.SELECT;
+        emu.keyPad = keys | stick;
+        ui.postDelayed(() -> { keys &= ~PadView.SELECT; if (emu != null) emu.keyPad = keys | stick; }, 80);
+    }
+
+    private void quickSave() {
+        shortcutUsed = true;
+        boolean[] ok = new boolean[1];
+        emu.postAndWait(() -> ok[0] = emu.saveState("quick.state"));
+        toast(ok[0] ? "State saved" : "The state could not be saved");
+    }
+
+    private void quickLoad() {
+        shortcutUsed = true;
+        if (!game.file("quick.state").exists()) { toast("No saved state yet. Press Select + R1 to make one."); return; }
+        boolean[] ok = new boolean[1];
+        emu.postAndWait(() -> ok[0] = emu.loadState("quick.state"));
+        toast(ok[0] ? "State loaded" : "The state could not be loaded");
+    }
+
+    private void fastForward() {
+        int fast = prefs.getInt("fast", 4);
+        emu.speed = emu.speed > 1 ? 1 : fast;
+        toast(emu.speed > 1 ? "Fast forward " + fast + "x" : "Normal speed");
+    }
+
+    /** Triggers arrive as buttons on some controllers, as an axis on others, and as both on a few. */
+    private void triggers(boolean lk, boolean la, boolean rk, boolean ra) {
+        boolean l = l2Key || l2Axis, r = r2Key || r2Axis;
+        l2Key = lk; l2Axis = la; r2Key = rk; r2Axis = ra;
+        if (!l && (lk || la)) goal();
+        if (!r && (rk || ra) && selectHeld) { shortcutUsed = true; fastForward(); }
+    }
+
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         if (menu == null && emu != null) {
-            int bit = key(e.getKeyCode());
+            int code = e.getKeyCode();
+            boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+            if (code == KeyEvent.KEYCODE_BUTTON_SELECT) { fade(); select(down); return true; }
+            if (code == KeyEvent.KEYCODE_BUTTON_L2) { fade(); triggers(down, l2Axis, r2Key, r2Axis); return true; }
+            if (code == KeyEvent.KEYCODE_BUTTON_R2) { fade(); triggers(l2Key, l2Axis, down, r2Axis); return true; }
+            int bit = key(code);
+            if (selectHeld && down && e.getRepeatCount() == 0 && (bit == PadView.L || bit == PadView.R)) {
+                swallowed |= bit;
+                if (bit == PadView.R) quickSave(); else quickLoad();
+                return true;
+            }
+            if ((swallowed & bit) != 0) { if (!down) swallowed &= ~bit; return true; }
             if (bit != 0) {
-                if (e.getAction() == KeyEvent.ACTION_DOWN) keys |= bit; else keys &= ~bit;
+                if (down) keys |= bit; else keys &= ~bit;
                 emu.keyPad = keys | stick;
-                if (!pad.faded) { pad.faded = true; pad.invalidate(); }
+                fade();
                 return true;
             }
             if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_MODE || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBR) {
@@ -192,16 +263,17 @@ public final class GameActivity extends Activity implements PadView.Listener {
     }
     private int keys;
 
+    private void fade() { if (!pad.faded) { pad.faded = true; pad.invalidate(); } }
+
     private static int key(int k) {
         switch (k) {                                    // by position: the bottom button is SNES B
             case KeyEvent.KEYCODE_BUTTON_A: return PadView.B;
             case KeyEvent.KEYCODE_BUTTON_B: return PadView.A;
             case KeyEvent.KEYCODE_BUTTON_X: return PadView.Y;
             case KeyEvent.KEYCODE_BUTTON_Y: return PadView.X;
-            case KeyEvent.KEYCODE_BUTTON_L1: case KeyEvent.KEYCODE_BUTTON_L2: return PadView.L;
-            case KeyEvent.KEYCODE_BUTTON_R1: case KeyEvent.KEYCODE_BUTTON_R2: return PadView.R;
+            case KeyEvent.KEYCODE_BUTTON_L1: return PadView.L;
+            case KeyEvent.KEYCODE_BUTTON_R1: return PadView.R;
             case KeyEvent.KEYCODE_BUTTON_START: return PadView.START;
-            case KeyEvent.KEYCODE_BUTTON_SELECT: return PadView.SELECT;
             case KeyEvent.KEYCODE_DPAD_UP: return PadView.UP;
             case KeyEvent.KEYCODE_DPAD_DOWN: return PadView.DOWN;
             case KeyEvent.KEYCODE_DPAD_LEFT: return PadView.LEFT;
@@ -217,7 +289,10 @@ public final class GameActivity extends Activity implements PadView.Listener {
         if (Math.abs(y) < 0.5f) y = e.getAxisValue(MotionEvent.AXIS_Y);
         stick = (x < -0.45f ? PadView.LEFT : x > 0.45f ? PadView.RIGHT : 0) | (y < -0.45f ? PadView.UP : y > 0.45f ? PadView.DOWN : 0);
         emu.keyPad = keys | stick;
-        if (stick != 0 && !pad.faded) { pad.faded = true; pad.invalidate(); }
+        if (stick != 0) fade();
+        float lt = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
+        float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
+        triggers(l2Key, lt > 0.5f, r2Key, rt > 0.5f);
         return true;
     }
 
@@ -225,10 +300,11 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
     // ---- menu ----------------------------------------------------------------------------
 
-    @Override public void menu() {
+    private void menu() {
         if (emu == null || menu != null) return;
         emu.setPaused(true);
-        emu.touchPad = 0; emu.keyPad = 0; keys = 0;
+        emu.touchPad = 0; emu.keyPad = 0; keys = 0; stick = 0; swallowed = 0;
+        selectHeld = l2Key = l2Axis = r2Key = r2Axis = false;
         showMenu(0);
     }
 
@@ -277,7 +353,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             head(l, "Markers");
             Ui.add(l, Ui.toggle(this, "Story (yellow circle)", prefs.getBoolean("story", true), v -> put("story", v)), 8);
             Ui.add(l, Ui.toggle(this, "Side quests and chests (blue circle)", prefs.getBoolean("side", true), v -> put("side", v)), 4);
-            Ui.add(l, Ui.toggle(this, "Show the goal as text", prefs.getBoolean("goal", true), v -> prefs.edit().putBoolean("goal", v).apply()), 4);
+            Ui.add(l, Ui.toggle(this, "Always show the goal text", prefs.getBoolean("goalAlways", false), v -> prefs.edit().putBoolean("goalAlways", v).apply()), 4);
             int[] st = new int[2];
             String[] title = new String[1];
             emu.postAndWait(() -> { st[0] = Native.step(); st[1] = Native.stepCount(); title[0] = Native.stepTitle(st[0]); });
@@ -295,13 +371,23 @@ public final class GameActivity extends Activity implements PadView.Listener {
         }
 
         head(l, "Picture and speed");
-        String[] crt = {"Off", "Soft", "Strong"};
-        Ui.add(l, Ui.button(this, "CRT filter: " + crt[screen.crt], false, () -> {
+        String[] crt = {"Sharp pixels", "CRT, soft", "CRT, strong"};
+        Ui.add(l, Ui.button(this, "Picture: " + crt[screen.crt], false, () -> {
             screen.crt = (screen.crt + 1) % 3;
-            prefs.edit().putInt("crt", screen.crt).apply();
+            prefs.edit().putInt("picture", screen.crt).apply();
             screen.requestRender(); refreshMenu();
         }), 8);
-        Ui.add(l, Ui.button(this, "Game speed: " + emu.speed + "x", false, () -> { emu.speed = emu.speed >= 4 ? 1 : emu.speed * 2; refreshMenu(); }), 10);
+        int fast = prefs.getInt("fast", 4);
+        Ui.add(l, Ui.toggle(this, "Fast forward", emu.speed > 1, v -> emu.speed = v ? prefs.getInt("fast", 4) : 1), 6);
+        Ui.add(l, Ui.button(this, "Fast forward speed: " + fast + "x", false, () -> {
+            int n = fast >= 8 ? 2 : fast * 2;
+            prefs.edit().putInt("fast", n).apply();
+            if (emu.speed > 1) emu.speed = n;
+            refreshMenu();
+        }), 6);
+
+        head(l, "Controller shortcuts");
+        note(l, "Select + R1: save state\nSelect + L1: load state\nSelect + R2: fast forward on or off\nL2: show the goal\nBack: open this menu");
 
         head(l, "Mods");
         note(l, "Add IPS or BPS patch files. Changing mods restarts the game from its last in-game save.");

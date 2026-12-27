@@ -17,7 +17,7 @@ import javax.microedition.khronos.opengles.GL10;
 /** Draws the game picture, with or without the CRT filter. */
 final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, Emulator.Screen {
     volatile Emulator emulator;
-    volatile int crt = 1;
+    volatile int crt = 0;
     volatile boolean wholeScreen;           // landscape: use the full height, centred
     private int program, texture, texW, texH, picW = 256, picH = 224, viewW, viewH;
     private final FloatBuffer quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();
