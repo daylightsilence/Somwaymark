@@ -391,6 +391,8 @@ uint32_t Lufia::storyHash(const uint8_t* r) const {
 void Lufia::cheats(uint8_t* r) {
     if (!playing(r)) { inFight_ = false; return; }
     if (settings.fullGauge) for (int i = 0; i < 4; i++) { int n = r[0xA7B + i]; if (n < 7) r[HEROES + n * HERO + IP] = 255; }
+    // The first five squares after a fight are free, so the count of squares since then stays at none.
+    if (settings.second && onWorld(r) && w16(r, 0x5AC) < 2) r[0x11E3] = 0;
     if (!inFight(r)) { inFight_ = false; return; }
     int won = w24(r, WON);
     if (inFight_ && settings.expMultiplier > 1 && won > lastExp_ && won - lastExp_ < 200000) {

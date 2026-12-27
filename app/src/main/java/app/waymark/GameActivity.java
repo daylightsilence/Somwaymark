@@ -114,8 +114,11 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
     private void resumeGame() { if (emu != null && menu == null && !choosing && hasWindowFocus()) emu.setPaused(false); }
 
+    /** The second cheat differs from game to game, so Lufia II keeps its own switch. */
+    private static String secondKey() { return "Lufia II".equals(Native.gameName()) ? "noRandomFights" : "second"; }
+
     private void applySettings() {
-        boolean gauge = prefs.getBoolean("gauge", false), second = prefs.getBoolean("second", false), story = prefs.getBoolean("story", true), side = prefs.getBoolean("side", true);
+        boolean gauge = prefs.getBoolean("gauge", false), second = prefs.getBoolean(secondKey(), false), story = prefs.getBoolean("story", true), side = prefs.getBoolean("side", true);
         int exp = prefs.getInt("exp", 1);
         emu.post(() -> Native.settings(gauge, second, exp, story, side));
         boolean keep = prefs.getBoolean("rewind", false);
@@ -376,7 +379,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         if (!supported) note(l, "Cheats and markers work with the USA versions of Secret of Mana, Chrono Trigger, Lufia II, A Link to the Past and Super Metroid so far. This game plays without them.");
         else {
             Ui.add(l, Ui.toggle(this, Native.gaugeName(), prefs.getBoolean("gauge", false), v -> put("gauge", v)), 8);
-            if (!Native.secondName().isEmpty()) Ui.add(l, Ui.toggle(this, Native.secondName(), prefs.getBoolean("second", false), v -> put("second", v)), 4);
+            if (!Native.secondName().isEmpty()) Ui.add(l, Ui.toggle(this, Native.secondName(), prefs.getBoolean(secondKey(), false), v -> put(secondKey(), v)), 4);
             String money = Native.moneyName();
             if (!money.isEmpty()) {
                 String[] n = Native.moneyAmounts().split(",");

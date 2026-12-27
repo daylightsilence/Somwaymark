@@ -9,6 +9,7 @@ public:
     bool init(const uint8_t* rom, size_t size) override;
     const char* name() const override { return "Lufia II"; }
     const char* gaugeName() const override { return "IP gauge always full"; }
+    const char* secondName() const override { return "No random battles on the world map"; }
     const char* expNote() const override { return "Level ups arrive after your next won battle."; }
     bool addGold(uint8_t* wram, int amount) override;
     bool addExp(uint8_t* wram, int amount) override;
