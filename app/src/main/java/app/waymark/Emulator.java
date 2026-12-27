@@ -58,6 +58,15 @@ final class Emulator extends Thread {
         try { Library.write(game.file("save.srm"), s); lastSram = s; } catch (IOException ignored) { }
     }
 
+    /** Puts a save into the game and starts it from the title, where Continue finds it. */
+    boolean replaceSram(byte[] s) {
+        try { Library.write(game.file("save.srm"), s); } catch (IOException e) { return false; }
+        lastSram = s;
+        Native.setSram(s);
+        Native.reset();
+        return true;
+    }
+
     boolean saveState(String name) {
         byte[] s = Native.saveState();
         if (s.length == 0) return false;

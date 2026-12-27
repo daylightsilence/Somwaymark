@@ -29,7 +29,7 @@ import java.nio.charset.StandardCharsets;
 /** Plays one game and shows the in-game menu. */
 public final class GameActivity extends Activity implements PadView.Listener {
     private static final int[] MULT = {1, 2, 4, 8, 16};
-    private static final int PATCH = 2;
+    private static final int PATCH = 2, BACKUP = 3, EXPORT = 4, IMPORT = 5;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private Library.Game game;
@@ -389,6 +389,18 @@ public final class GameActivity extends Activity implements PadView.Listener {
         head(l, "Controller shortcuts");
         note(l, "Select + R1: save state\nSelect + L1: load state\nSelect + R2: fast forward on or off\nL2: show the goal\nBack: open this menu");
 
+        head(l, "Saves");
+        Ui.add(l, Ui.button(this, "Back up everything", false, () -> create("application/zip", " backup.zip", BACKUP)), 8);
+        note(l, "One file with your in-game save, save states and markers. Keep it outside the app, such as in Downloads or Drive.");
+        Ui.add(l, Ui.button(this, "Import a save or backup", false, () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT)), 12);
+        note(l, "Takes a backup from here, or the .srm or .sav file of another emulator. Save states from other emulators do not work.");
+        Ui.add(l, Ui.button(this, "Export .srm for another emulator", false, () -> create("application/octet-stream", ".srm", EXPORT)), 12);
+        if (game.file("before-import.zip").exists())
+            Ui.add(l, Ui.button(this, "Undo the last import", false, () -> confirm("Undo the last import?", "This brings back the saves from before it.", () -> {
+                try { restore(Library.read(game.file("before-import.zip")), false); } catch (IOException e) { Ui.alert(this, "Undo failed", e.getMessage()); }
+            })), 10);
+
         head(l, "Mods");
         note(l, "Add IPS or BPS patch files. Changing mods restarts the game from its last in-game save.");
         for (File f : Library.patches(game)) {
@@ -464,13 +476,83 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != PATCH || res != RESULT_OK || data == null || data.getData() == null) return;
+        if (res != RESULT_OK || data == null || data.getData() == null || emu == null) return;
+        if (req == BACKUP || req == EXPORT) { writeOut(data.getData(), req == BACKUP); return; }
+        if (req == IMPORT) { readIn(data.getData()); return; }
+        if (req != PATCH) return;
         try {
             Library.importPatch(this, game, data.getData());
             restartNeeded = true;
             toast("Mod added. It starts when you resume.");
             refreshMenu();
         } catch (IOException e) { Ui.alert(this, "The mod was not added", e.getMessage()); }
+    }
+
+    // ---- saves ---------------------------------------------------------------------------
+
+    private void create(String type, String ending, int req) {
+        String name = game.name.replaceAll("[^\\p{L}\\p{N} ._()-]", "_");
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
+            .putExtra(Intent.EXTRA_TITLE, name + ending), req);
+    }
+
+    /** Everything worth keeping, with the in-game save as it is this moment. */
+    private byte[] backup() throws IOException {
+        emu.postAndWait(() -> emu.saveSram());
+        java.util.Map<String, byte[]> parts = new java.util.LinkedHashMap<>();
+        for (String n : SaveFiles.PARTS) if (game.file(n).exists()) parts.put(n, Library.read(game.file(n)));
+        return parts.isEmpty() ? null : SaveFiles.pack(parts);
+    }
+
+    private void writeOut(android.net.Uri to, boolean all) {
+        try {
+            byte[] b = all ? backup() : null;
+            if (!all) {
+                emu.postAndWait(() -> emu.saveSram());
+                if (game.file(SaveFiles.SAVE).exists()) b = Library.read(game.file(SaveFiles.SAVE));
+            }
+            if (b == null) throw new IOException("There is nothing saved yet.");
+            try (java.io.OutputStream o = getContentResolver().openOutputStream(to, "wt")) {
+                if (o == null) throw new IOException("The file could not be written.");
+                o.write(b);
+            }
+            toast(all ? "Backup saved" : "Save exported");
+        } catch (IOException | RuntimeException e) {
+            Ui.alert(this, all ? "The backup failed" : "The export failed", e.getMessage() == null ? "The file could not be written." : e.getMessage());
+        }
+    }
+
+    private void readIn(android.net.Uri from) {
+        try {
+            byte[] b = Library.read(this, from);
+            confirm("Import this save?", "It replaces your current save for this game and starts from the title screen. You can undo it from the menu.", () -> {
+                try { restore(b, true); } catch (IOException e) { Ui.alert(this, "The import failed", e.getMessage()); }
+            });
+        } catch (IOException | RuntimeException e) {
+            Ui.alert(this, "The import failed", e.getMessage() == null ? "The file could not be read." : e.getMessage());
+        }
+    }
+
+    private void restore(byte[] file, boolean keepOld) throws IOException {
+        java.util.Map<String, byte[]> parts;
+        if (SaveFiles.isZip(file)) parts = SaveFiles.unpack(file);
+        else { parts = new java.util.LinkedHashMap<>(); parts.put(SaveFiles.SAVE, file); }
+        byte[][] now = new byte[1][];
+        emu.postAndWait(() -> now[0] = Native.sram());
+        if (now[0] == null) throw new IOException("The game is not ready. Try again.");
+        // Check everything before anything is changed.
+        byte[] save = parts.containsKey(SaveFiles.SAVE) ? SaveFiles.readSave(parts.get(SaveFiles.SAVE), now[0].length) : null;
+        if (keepOld) { byte[] old = backup(); if (old != null) Library.write(game.file("before-import.zip"), old); }
+        for (java.util.Map.Entry<String, byte[]> e : parts.entrySet())
+            if (!e.getKey().equals(SaveFiles.SAVE)) Library.write(game.file(e.getKey()), e.getValue());
+        String pins = parts.containsKey("pins.txt") ? new String(parts.get("pins.txt"), StandardCharsets.UTF_8) : null;
+        boolean[] ok = {true};
+        emu.postAndWait(() -> { if (pins != null) Native.loadPins(pins); if (save != null) ok[0] = emu.replaceSram(save); });
+        if (!ok[0]) throw new IOException("The save could not be stored.");
+        game.file("auto.state").delete();
+        if (!keepOld) game.file("before-import.zip").delete();
+        toast(save != null ? "Save restored. Choose it from the game's title screen." : "Restored");
+        closeMenu();
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }

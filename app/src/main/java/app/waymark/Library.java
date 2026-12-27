@@ -128,6 +128,13 @@ final class Library {
         f.delete();
     }
 
+    static byte[] read(Context c, Uri u) throws IOException {
+        try (InputStream in = c.getContentResolver().openInputStream(u)) {
+            if (in == null) throw new IOException("The file could not be opened.");
+            return readAll(in);
+        }
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         byte[] buf = new byte[65536];
