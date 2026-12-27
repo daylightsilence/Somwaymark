@@ -104,7 +104,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             Toast.makeText(this, "Press Back to open the menu", Toast.LENGTH_LONG).show();
         }
         String n = game.name.toLowerCase(java.util.Locale.ROOT);
-        if (!supported && (n.contains("mana") || n.contains("lufia"))) toast("Markers and cheats need the USA version of this game");
+        if (!supported && (n.contains("mana") || n.contains("lufia") || n.contains("chrono"))) toast("Markers and cheats need the USA version of this game");
     }
 
     private void resumeGame() { if (emu != null && menu == null && !choosing && hasWindowFocus()) emu.setPaused(false); }
@@ -152,7 +152,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             if (emu != null) {
                 boolean show = prefs.getBoolean("goalAlways", false) || SystemClock.uptimeMillis() < goalUntil;
                 String s = show ? emu.status : "";
-                if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals work with the USA versions of Secret of Mana and Lufia II";
+                if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals work with the USA versions of Secret of Mana, Chrono Trigger and Lufia II";
                 if (!s.contentEquals(goal.getText())) goal.setText(s);
             }
             ui.postDelayed(this, 300);
@@ -334,7 +334,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         Ui.add(l, Ui.row(this, stateButton("Save state", true), stateButton("Load state", false)), 10);
 
         head(l, "Cheats");
-        if (!supported) note(l, "Cheats and markers work with the USA versions of Secret of Mana and Lufia II so far. This game plays without them.");
+        if (!supported) note(l, "Cheats and markers work with the USA versions of Secret of Mana, Chrono Trigger and Lufia II so far. This game plays without them.");
         else {
             Ui.add(l, Ui.toggle(this, Native.gaugeName(), prefs.getBoolean("gauge", false), v -> put("gauge", v)), 8);
             Ui.add(l, Ui.text(this, "Add money", 16, Ui.TEXT, false), 12);

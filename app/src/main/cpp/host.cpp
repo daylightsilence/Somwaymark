@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <cstring>
 #include "libretro.h"
+#include "chrono.h"
 #include "lufia.h"
 #include "som.h"
 
@@ -83,6 +84,10 @@ bool Host::loadGame(const uint8_t* rom, size_t size, std::string& error) {
     supported_ = false;
     game_ = std::make_unique<Lufia>();
     supported_ = game_->init(rom_.data(), rom_.size());
+    if (!supported_) {
+        game_ = std::make_unique<Chrono>();
+        supported_ = game_->init(rom_.data(), rom_.size());
+    }
     if (!supported_) {
         game_ = std::make_unique<som::Game>();
         supported_ = game_->init(rom_.data(), rom_.size());
