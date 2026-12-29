@@ -35,6 +35,7 @@ public:
     ~RouteGame() override;
     void frame(uint8_t* wram) override;
     void draw(uint16_t* fb, int w, int h, int pitch) override;
+    std::vector<StageMark> marks() const override;
     void reset() override;
     std::string status() override;
     std::string debugInfo(const uint8_t* wram) override;

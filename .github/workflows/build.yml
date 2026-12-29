@@ -21,10 +21,11 @@ jobs:
           $SM "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
       - name: Build the Snes9x core
         run: |
-          git init -q core && cd core
+          git init -q snes9x && cd snes9x
           git remote add origin https://github.com/snes9xgit/snes9x
           git fetch -q --depth 1 origin e466fef5b122825090097eb78370638d554fd492
           git checkout -q FETCH_HEAD
+          ../core/patch.sh .
           cd libretro/jni
           $ANDROID_HOME/ndk/27.2.12479018/ndk-build -j4 APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-26 APP_OPTIM=release APP_CFLAGS="-O3" APP_LDFLAGS="-Wl,-z,max-page-size=16384"
           for abi in arm64-v8a armeabi-v7a; do

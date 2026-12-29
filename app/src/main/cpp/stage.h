@@ -1,0 +1,67 @@
+// The 3D mod for Chrono Trigger: reads the map, the walls, the walking levels and the sprites from
+// the console's memory after each frame and turns them into a scene. No drawing happens here.
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include "../../../../core/view.h"
+
+struct StageVertex { float x, y, z, u, v; float shade, kind; };       // map pixels; y: south, z: up; u, v: place in the map picture
+enum StageKind { STAGE_GROUND = 0, STAGE_OBJECT = 1, STAGE_FILL = 2 };
+
+struct StageMap {
+    int w = 0, h = 0;                              // cells of 16 pixels
+    std::vector<uint16_t> words;                   // 128 x 128 pairs: first and second layer
+    std::vector<uint8_t> part;                     // 128 x 128: bit 0/1: this layer belongs to a standing object
+    std::vector<float> level;                      // height of the ground of each cell
+    std::vector<uint8_t> ramp;                     // stairs and slopes
+    std::vector<StageVertex> verts;                // triangles; those that stand come after `standing`
+    size_t standing = 0;
+};
+struct StagePiece { float x, y, z, floor; float w, h; uint16_t tile; uint8_t palette, flip; };   // 8 x 8 pixels; upper left corner
+struct StageMark { float x, y, z; uint32_t rgb; float scale, angle; bool away; };
+struct StageFrame {
+    bool on = false;
+    uint32_t number = 0;
+    std::shared_ptr<const StageMap> map;
+    std::vector<uint8_t> tiles, objects;           // colour numbers: 256 x 256 and 128 x 256
+    uint32_t tilesStamp = 0, objectsStamp = 0;
+    uint16_t colors[256] = {};
+    float bright = 1, addBg[3] = {}, halfBg = 1, addObj[3] = {}, halfObj = 1;
+    float camX = 0, camY = 0, focusX = 0, focusY = 0, focusZ = 0;
+    std::vector<StagePiece> pieces;
+    std::vector<StageMark> marks;
+    std::vector<uint32_t> flat;                    // 256 x 224, RGBA: text and panels, drawn on top
+    bool anyFlat = false;
+};
+
+class Stage {
+public:
+    static Stage& get();
+    bool wanted = false;                           // set on the emulation thread
+    void reset();                                  // another game or state
+    void moved() { camKnown_ = false; }            // went back in time
+    // After a frame. picture: 256 x 224 before markers were drawn on it.
+    void frame(const uint8_t* ram, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
+    bool take(StageFrame& out, uint32_t& seen);    // for the drawing thread; false: nothing newer
+    const char* why() const { return why_; }
+
+    static std::shared_ptr<StageMap> build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* fill, const uint8_t* wet);
+private:
+    bool compose(const uint8_t* r, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
+    std::mutex m_;
+    StageFrame next_, work_;
+    const char* why_ = "off";
+    uint32_t number_ = 0;
+    // The map as the field left it: fights use the same memory for other things.
+    std::vector<uint8_t> grid_, chips_, rawTiles_, rawObjects_, tiles_, objects_;
+    uint32_t tilesStamp_ = 0, objectsStamp_ = 0;
+    std::vector<uint8_t> moving_;                  // tiles whose pixels change by themselves: water, lava
+    int size_[4] = {};
+    int place_ = -1, sinceChange_ = 0, good_ = 0;
+    bool known_ = false, camKnown_ = false;
+    float camX_ = 0, camY_ = 0;
+    int lastH_ = 0, lastV_ = 0;
+    std::shared_ptr<const StageMap> map_;
+};

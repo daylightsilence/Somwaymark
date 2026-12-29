@@ -10,6 +10,7 @@ public:
     bool init(const uint8_t* rom, size_t size) override;
     const char* name() const override { return "Chrono Trigger"; }
     const char* gaugeName() const override { return "Battle gauge always full"; }
+    bool stage() const override { return true; }
     const char* expNote() const override { return "The experience arrives with your next won battle."; }
     bool addGold(uint8_t* wram, int amount) override;
     bool addExp(uint8_t* wram, int amount) override;

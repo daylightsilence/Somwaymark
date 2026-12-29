@@ -39,5 +39,10 @@ final class Native {
     static native void clearPin();
     static native String pins();
     static native void loadPins(String s);
+    static native boolean stageKnown();
+    static native void stage(boolean on);
+    static native String stageWhy();
+    static native void stageLost();
+    static native boolean stageDraw(int w, int h, float yaw, float pitch, float zoom, boolean blur);
     private Native() {}
 }

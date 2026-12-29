@@ -6,6 +6,7 @@
 #include "lufia.h"
 #include "metroid.h"
 #include "som.h"
+#include "stage.h"
 #include "zelda.h"
 
 namespace {
@@ -16,6 +17,7 @@ namespace {
     X(retro_get_memory_data) X(retro_get_memory_size) X(retro_set_controller_port_device)
 #define DECL(n) decltype(&n) p_##n = nullptr;
 CORE_FUNCS(DECL)
+const WaymarkView* (*p_view)() = nullptr;                      // only our own build of the core has it
 
 void cbVideo(const void* d, unsigned w, unsigned h, size_t p) { Host::get().video(d, w, h, p); }
 void cbSample(int16_t l, int16_t r) { auto& s = Host::get().sound; s.push_back(l); s.push_back(r); }
@@ -28,6 +30,8 @@ int16_t cbState(unsigned port, unsigned dev, unsigned, unsigned id) {
 }
 bool cbEnv(unsigned c, void* d) { return Host::get().environment(c, d); }
 }  // namespace
+
+std::vector<StageMark> GameModule::marks() const { return {}; }
 
 Host& Host::get() { static Host h; return h; }
 
@@ -55,6 +59,7 @@ bool Host::openCore(const char* path, std::string& error) {
 #define LOAD(n) p_##n = reinterpret_cast<decltype(p_##n)>(dlsym(lib_, #n)); \
     if (!p_##n) { error = "core is missing " #n; dlclose(lib_); lib_ = nullptr; return false; }
     CORE_FUNCS(LOAD)
+    p_view = reinterpret_cast<decltype(p_view)>(dlsym(lib_, "retro_waymark_view"));
     p_retro_set_environment(cbEnv);
     p_retro_set_video_refresh(cbVideo);
     p_retro_set_audio_sample(cbSample);
@@ -69,6 +74,7 @@ bool Host::openCore(const char* path, std::string& error) {
 bool Host::loadGame(const uint8_t* rom, size_t size, std::string& error) {
     if (!inited_) { error = "core not open"; return false; }
     unload();
+    Stage::get().reset();
     if (size % 0x8000 == 512) { rom += 512; size -= 512; }       // copier header
     rom_.assign(rom, rom + size);
     retro_game_info info{};
@@ -123,6 +129,7 @@ void Host::run(uint32_t buttons) {
     p_retro_run();
     if (uint8_t* r = supported_ ? wram() : nullptr) {
         game_->frame(r);
+        if (game_->stage()) Stage::get().frame(r, p_view ? p_view() : nullptr, picture.empty() ? nullptr : picture.data(), width, height, game_->marks());
         if (!picture.empty()) game_->draw(picture.data(), width, height, width);
     }
 }
@@ -136,6 +143,7 @@ std::vector<uint8_t> Host::saveState() {
 }
 bool Host::loadState(const uint8_t* d, size_t n) {
     bool ok = loaded_ && p_retro_unserialize(d, n);
+    Stage::get().reset();
     if (game_) game_->reset();
     return ok;
 }
@@ -147,7 +155,9 @@ void Host::remember() {
 }
 bool Host::back() {
     const auto* s = loaded_ ? past_.back() : nullptr;
-    return s && p_retro_unserialize(s->data(), s->size());
+    if (!s || !p_retro_unserialize(s->data(), s->size())) return false;
+    Stage::get().moved();
+    return true;
 }
 std::vector<uint8_t> Host::sram() {
     if (!loaded_) return {};
@@ -161,4 +171,4 @@ void Host::setSram(const uint8_t* d, size_t n) {
     size_t m = p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (p) std::memcpy(p, d, n < m ? n : m);
 }
-void Host::resetGame() { if (loaded_) p_retro_reset(); if (game_) game_->reset(); }
+void Host::resetGame() { if (loaded_) p_retro_reset(); Stage::get().reset(); if (game_) game_->reset(); }

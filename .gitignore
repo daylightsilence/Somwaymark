@@ -1,4 +1,4 @@
-core/
+snes9x/
 build/
 .gradle/
 .cxx/

@@ -43,6 +43,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
     private boolean supported, restartNeeded, choosing;
     private static GameActivity running;              // the emulator can hold one game at a time
     private int stick;
+    private boolean canDeep;                         // the 3D mod knows this game
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -95,6 +96,8 @@ public final class GameActivity extends Activity implements PadView.Listener {
         supported = Native.supported();
         screen.emulator = emu;
         screen.crt = prefs.getInt("picture", 0);
+        canDeep = Native.stageKnown();
+        screen.yaw = prefs.getFloat("stageYaw", 0); screen.pitch = prefs.getFloat("stagePitch", 50); screen.zoom = prefs.getFloat("stageZoom", 1);
         applySettings();
         restartNeeded = false;
         if (game.file("auto.state").exists()) {
@@ -121,6 +124,9 @@ public final class GameActivity extends Activity implements PadView.Listener {
         boolean gauge = prefs.getBoolean("gauge", false), second = prefs.getBoolean(secondKey(), false), story = prefs.getBoolean("story", true), side = prefs.getBoolean("side", true);
         int exp = prefs.getInt("exp", 1);
         emu.post(() -> Native.settings(gauge, second, exp, story, side));
+        boolean deep = canDeep && prefs.getBoolean("stage", false);
+        screen.deep = deep; screen.blur = prefs.getBoolean("stageBlur", true);
+        emu.post(() -> Native.stage(deep));
         boolean keep = prefs.getBoolean("rewind", false);
         emu.rewind = keep;
         if (!keep) emu.post(Native::forget);
@@ -164,7 +170,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
                 boolean show = prefs.getBoolean("goalAlways", false) || SystemClock.uptimeMillis() < goalUntil;
                 String s = emu.rewinding ? "Rewinding" : show ? emu.status : "";
                 if (show && s.isEmpty() && goalUntil > 0) s = supported ? "No goal to show yet" : "Goals work with the USA versions of Secret of Mana, Chrono Trigger, Lufia II, A Link to the Past and Super Metroid";
-                if (prefs.getBoolean("pace", false)) s = emu.pace + (s.isEmpty() ? "" : "\n" + s);
+                if (prefs.getBoolean("pace", false)) s = emu.pace + (screen.deep ? "  3D: " + Native.stageWhy() : "") + (s.isEmpty() ? "" : "\n" + s);
                 if (!s.contentEquals(goal.getText())) goal.setText(s);
             }
             ui.postDelayed(this, 300);
@@ -331,11 +337,18 @@ public final class GameActivity extends Activity implements PadView.Listener {
         stick = (x < -0.45f ? PadView.LEFT : x > 0.45f ? PadView.RIGHT : 0) | (y < -0.45f ? PadView.UP : y > 0.45f ? PadView.DOWN : 0);
         emu.keyPad = keys | stick;
         if (stick != 0) fade();
+        if (screen.deep) {
+            // The right stick arrives as Z and RZ on most controllers and as RX and RY on others.
+            float rx = far(e.getAxisValue(MotionEvent.AXIS_Z), e.getAxisValue(MotionEvent.AXIS_RX)), ry = far(e.getAxisValue(MotionEvent.AXIS_RZ), e.getAxisValue(MotionEvent.AXIS_RY));
+            screen.turnX = Math.abs(rx) < 0.2f ? 0 : rx; screen.turnY = Math.abs(ry) < 0.2f ? 0 : ry;
+        }
         float lt = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
         float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
         triggers(l2Key, lt > 0.5f, r2Key, rt > 0.5f);
         return true;
     }
+
+    private static float far(float a, float b) { return Math.abs(a) >= Math.abs(b) ? a : b; }
 
     @Override public void onBackPressed() { if (menu != null) closeMenu(); else menu(); }
 
@@ -347,6 +360,8 @@ public final class GameActivity extends Activity implements PadView.Listener {
         emu.rewinding = false;
         emu.touchPad = 0; emu.keyPad = 0; keys = 0; stick = 0; swallowed = 0;
         selectHeld = l2Key = l2Axis = r2Key = r2Axis = false;
+        screen.turnX = screen.turnY = 0;
+        prefs.edit().putFloat("stageYaw", screen.yaw).putFloat("stagePitch", screen.pitch).apply();
         showMenu(0);
     }
 
@@ -461,6 +476,19 @@ public final class GameActivity extends Activity implements PadView.Listener {
             })), 10);
 
         head(l, "Mods");
+        if (canDeep) {
+            Ui.add(l, Ui.toggle(this, "3D world (test version)", prefs.getBoolean("stage", false), v -> { put("stage", v); refreshMenu(); }), 8);
+            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. Turn the camera with the right stick. The world map, menus and places with a moving background stay in 2D.");
+            if (prefs.getBoolean("stage", false)) {
+                Ui.add(l, Ui.toggle(this, "Soft distance, glow and warm light", prefs.getBoolean("stageBlur", true), v -> put("stageBlur", v)), 4);
+                Ui.add(l, Ui.row(this, Ui.button(this, "Turn left", false, () -> camera(-15, 0, 1)), Ui.button(this, "Turn right", false, () -> camera(15, 0, 1))), 6);
+                Ui.add(l, Ui.row(this, Ui.button(this, "Look lower", false, () -> camera(0, -8, 1)), Ui.button(this, "Look higher", false, () -> camera(0, 8, 1))), 6);
+                Ui.add(l, Ui.row(this, Ui.button(this, "Closer", false, () -> camera(0, 0, 1.15f)), Ui.button(this, "Farther", false, () -> camera(0, 0, 1 / 1.15f))), 6);
+                Ui.add(l, Ui.button(this, "Camera back to the middle", false, () -> { screen.yaw = 0; screen.pitch = 50; screen.zoom = 1; camera(0, 0, 1); }), 6);
+                note(l, "3D now: " + Native.stageWhy());
+            }
+            head(l, "Patch files");
+        }
         note(l, "Add IPS or BPS patch files. Changing mods restarts the game from its last in-game save.");
         for (File f : Library.patches(game)) {
             String n = f.getName();
@@ -481,6 +509,13 @@ public final class GameActivity extends Activity implements PadView.Listener {
             Ui.button(this, "Quit", false, this::quit)), 8);
         root.addView(menu, new FrameLayout.LayoutParams(-1, -1));
         menu.post(() -> { if (menu != null) menu.scrollTo(0, scroll); });
+    }
+
+    private void camera(float yaw, float pitch, float zoom) {
+        screen.turn(yaw, pitch);
+        screen.zoom = Math.max(0.7f, Math.min(2.5f, screen.zoom * zoom));
+        prefs.edit().putFloat("stageYaw", screen.yaw).putFloat("stagePitch", screen.pitch).putFloat("stageZoom", screen.zoom).apply();
+        toast(String.format(java.util.Locale.US, "Turned %d, height %d, zoom %.1f", Math.round(screen.yaw), Math.round(screen.pitch), screen.zoom));
     }
 
     private void put(String k, boolean v) { prefs.edit().putBoolean(k, v).apply(); applySettings(); }

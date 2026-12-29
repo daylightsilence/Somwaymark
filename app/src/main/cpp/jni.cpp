@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cstring>
 #include "host.h"
+#include "stage.h"
+#include "stage_gl.h"
 
 #define FN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_app_waymark_Native_##name
 static Host& H() { return Host::get(); }
@@ -81,4 +83,15 @@ FN(void, loadPins)(JNIEnv* e, jclass, jstring s) {
     const char* p = e->GetStringUTFChars(s, nullptr);
     H().game().loadPins(p);
     e->ReleaseStringUTFChars(s, p);
+}
+
+// ---- the 3D mod ----
+FN(jboolean, stageKnown)(JNIEnv*, jclass) { return H().supported() && H().game().stage(); }
+FN(void, stage)(JNIEnv*, jclass, jboolean on) { Stage::get().wanted = on; if (!on) Stage::get().reset(); }
+FN(jstring, stageWhy)(JNIEnv* e, jclass) { return e->NewStringUTF(Stage::get().why()); }
+// These two run on the drawing thread.
+FN(void, stageLost)(JNIEnv*, jclass) { StageGl::get().lost(); }
+FN(jboolean, stageDraw)(JNIEnv*, jclass, jint w, jint h, jfloat yaw, jfloat pitch, jfloat zoom, jboolean blur) {
+    StageLook k; k.yaw = yaw; k.pitch = pitch; k.zoom = zoom; k.blur = blur;
+    return StageGl::get().draw(w, h, k);
 }

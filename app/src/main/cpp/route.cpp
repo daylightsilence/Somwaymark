@@ -1,4 +1,5 @@
 #include "route.h"
+#include "stage.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -171,6 +172,28 @@ void RouteGame::draw(uint16_t* fb, int w, int h, int pitch) {
     }
     if (sideOn_) drawMark(fb, w, h, pitch, sideX_ - view_.camX, sideY_ - view_.camY, MARK_BLUE, frames_, 0.95f, view_.bottom, false, view_.top);
     if (storyOn_) drawMark(fb, w, h, pitch, storyX_ - view_.camX, storyY_ - view_.camY, MARK_YELLOW, frames_, 1.f, view_.bottom, false, view_.top);
+}
+
+std::vector<StageMark> RouteGame::marks() const {
+    std::vector<StageMark> v;
+    if (!view_.show || view_.chart) return v;
+    auto put = [&](float x, float y, uint32_t rgb, float scale, bool edge) {
+        const float sx = x - view_.camX, sy = y - view_.camY, L = 14, R = 242, T = view_.top + 4, B = view_.bottom - 4;
+        StageMark k{x, y, 0, rgb, scale, 0, false};
+        if (sx < L || sx > R || sy < T || sy > B) {
+            if (!edge) return;
+            float dx = sx - 128, dy = sy - (T + B) / 2, t = 1;       // slide along the line from the middle to the edge
+            if (dx > 0) t = std::min(t, (R - 128) / dx); else if (dx < 0) t = std::min(t, (L - 128) / dx);
+            if (dy > 0) t = std::min(t, (B - T) / 2 / dy); else if (dy < 0) t = std::min(t, (T - B) / 2 / dy);
+            k.x = view_.camX + 128 + dx * t; k.y = view_.camY + (T + B) / 2 + dy * t;
+            k.angle = std::atan2(dy, dx); k.away = true;
+        }
+        v.push_back(k);
+    };
+    for (auto& c : chests_) put(c.x, c.y, MARK_BLUE, 0.9f, false);
+    if (sideOn_) put(sideX_, sideY_, MARK_BLUE, 0.95f, true);
+    if (storyOn_) put(storyX_, storyY_, MARK_YELLOW, 1.f, true);
+    return v;
 }
 
 std::string RouteGame::status() { std::lock_guard<std::mutex> l(m_); return status_; }

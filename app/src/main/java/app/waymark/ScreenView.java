@@ -19,6 +19,9 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
     volatile Emulator emulator;
     volatile int crt = 0;
     volatile boolean wholeScreen;           // landscape: use the full height, centred
+    volatile boolean deep, blur = true;      // the 3D mod, and its blurred distance
+    volatile float yaw, pitch = 50, zoom = 1, turnX, turnY;   // the camera; turn: how far the stick is pushed
+    private long lastTurn;
     private int program, texture, texW, texH, picW = 256, picH = 224, viewW, viewH;
     private final FloatBuffer quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
@@ -26,7 +29,7 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
         super(c);
         quad.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
         ((Buffer) quad).position(0);
-        setEGLContextClientVersion(2);
+        setEGLContextClientVersion(3);        // every phone this app runs on has it; the 2D shaders work there too
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
     }
@@ -35,6 +38,7 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
 
     @Override public void onSurfaceCreated(GL10 gl, EGLConfig cfg) {
         texW = texH = 0;
+        Native.stageLost();
         program = GLES20.glCreateProgram();
         GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, "screen.vert"));
         GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER, "screen.frag"));
@@ -65,6 +69,15 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
         Emulator e = emulator;
         if (e == null) return;
+        long now = System.nanoTime();
+        float dt = Math.min(0.05f, (now - lastTurn) / 1e9f);
+        lastTurn = now;
+        if (turnX != 0 || turnY != 0) turn(turnX * 80 * dt, turnY * 50 * dt);
+        if (deep) {
+            if (Native.stageDraw(viewW, viewH, yaw, pitch, zoom, blur)) return;
+            GLES20.glViewport(0, 0, viewW, viewH);
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
         e.withPicture((px, w, h) -> {
             if (w != texW || h != texH) {
@@ -88,6 +101,12 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
         GLES20.glEnableVertexAttribArray(0);
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    /** Turns the camera of the 3D mod, in degrees. */
+    void turn(float x, float y) {
+        yaw = Math.max(-60, Math.min(60, yaw + x));
+        pitch = Math.max(25, Math.min(80, pitch + y));
     }
 
     private int shader(int type, String asset) {
