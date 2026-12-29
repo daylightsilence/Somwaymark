@@ -536,6 +536,11 @@ bool Lufia::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
         c.wall = hidden || !open[size_t(Y * m.w + X)];
         c.ramp = height == 3 || what == 2 || what == 3;
         c.plane = height + 1;
+        if (!hidden && what == 9) c.hollow = 2;
+        else if (!hidden && what == 8) {            // next to a floor, with no wall on the line between
+            auto floor = [&](int i, int j) { return i >= 0 && j >= 0 && i < m.w && j < m.h && open[size_t(j * m.w + i)]; };
+            if ((floor(X, Y - 1) && !(a & 0x400)) || (floor(X - 1, Y) && !(a & 0x800)) || (floor(X, Y + 1) && !(main(X, Y + 1) & 0x400)) || (floor(X + 1, Y) && !(main(X + 1, Y) & 0x800))) c.hollow = 1;
+        }
     }
     return true;
 }

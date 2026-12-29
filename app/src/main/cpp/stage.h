@@ -40,9 +40,10 @@ struct StageFrame {
 };
 
 // ---- what a game has to tell ----
-struct StageCell { int a = -1, b = -1; uint16_t wa[4] = {}, wb[4] = {}; bool wall = true, ramp = false; int plane = 0; };
+struct StageCell { int a = -1, b = -1; uint16_t wa[4] = {}, wb[4] = {}; bool wall = true, ramp = false; int plane = 0, hollow = 0; };
     // a, b: number of the piece of picture on the first and second layer, below 1024, and its tile words: upper left,
     // upper right, lower left, lower right. plane: height of the floor, from 1 on, only as an order.
+    // hollow: 1 closed, but without a wall around it, so perhaps water; 2 a hole or water, things fall into it.
 struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; };                  // at most 64 x 64
 struct StageActor { int tile, wide, tall, x, y; };       // first sprite tile, size in tiles, middle and foot in the picture
 struct StageNow {
@@ -86,6 +87,9 @@ private:
     std::vector<uint8_t> raw_, rawTiles_, rawObjects_, tiles_, objects_;
     uint32_t tilesStamp_ = 0, objectsStamp_ = 0;
     std::vector<uint8_t> moving_;                  // tiles whose pixels change by themselves: water, lava
+    std::vector<uint16_t> colors_;                 // to notice colours that change by themselves
+    std::vector<uint8_t> lively_;
+    int recheck_ = 0, rechecks_ = 0;               // frames until the map is worked out again, because something began to move
     int originX_ = 0, originY_ = 0;
     int place_ = -1, sinceChange_ = 0, good_ = 0;
     bool known_ = false, camKnown_ = false;

@@ -17,6 +17,10 @@ struct Cell {
     float level = 0;
     bool fixed = false;
     bool door = false;
+    int hollow = 0;                                // see StageCell
+    bool low = false, inner = false;               // the bottom of a pit or pool; its wall, which goes down
+    float rim = 0;                                 // height of the floor around it
+    int edge = 0;                                  // inner: the row where the wall begins
     int color = -1;                                // the palette most of its standing part uses
 };
 }  // namespace
@@ -56,7 +60,8 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     for (int l = 0; l < 2; l++) { walked[l].assign(1024, 0); used[l].assign(1024, 0); }
     int walkable = 0, covered = 0;
     auto filled = [&](uint16_t w) { return int(fill[w & 0x3FF]); };
-    auto isWet = [&](uint16_t w) { return wet[w & 0x1FFF] != 0; };        // tile and palette bits lie side by side
+    // Tile and palette bits lie side by side. 1: water; 2: bluish, which only counts where the map says so too.
+    auto isWet = [&](uint16_t w, int hollow) { const int k = wet[w & 0x1FFF]; return (k & 1) || (hollow && (k & 2)); };
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
         const size_t n = size_t(y * W + x);
         const StageCell& from = input.cells[size_t(y * input.w + x)];
@@ -64,6 +69,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         c.plane = from.plane;
         c.wall = from.wall; c.walk = !c.wall;
         c.ramp = from.ramp && c.walk;
+        c.hollow = c.wall ? from.hollow : 0;
         chipA[n] = from.a; chipB[n] = from.b;
         bool any = false;
         for (int q = 0; q < 4; q++) { c.a[q] = from.wa[q]; c.b[q] = from.wb[q]; any |= filled(c.a[q]) || filled(c.b[q]); }
@@ -85,7 +91,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     for (int i = 0; i < W * H; i++) {
         const Cell& c = cells[size_t(i)];
         int n = 0;
-        for (int q = 0; q < 4; q++) n += filled(c.a[q]) > 32 ? isWet(c.a[q]) : filled(c.b[q]) && isWet(c.b[q]);
+        for (int q = 0; q < 4; q++) n += filled(c.a[q]) > 32 ? isWet(c.a[q], c.hollow) : filled(c.b[q]) && isWet(c.b[q], c.hollow);
         wetCell[size_t(i)] = n == 4;
     }
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
@@ -104,7 +110,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         for (int q = 0; q < 4; q++) {
             const bool a = filled(c.a[q]) > 0, b = filled(c.b[q]) > 0;
             const bool pa = overCounts && (c.a[q] & 0x2000), pb = overCounts && (c.b[q] & 0x2000);
-            bool oa = a && (pa || (c.wall && !groundA && !(lake && isWet(c.a[q])))), ob = b && (pb || (c.wall && !groundB && !(lake && isWet(c.b[q]))));
+            bool oa = a && (pa || (c.wall && !groundA && c.hollow < 2 && !(lake && isWet(c.a[q], c.hollow)))), ob = b && (pb || (c.wall && !groundB && c.hollow < 2 && !(lake && isWet(c.b[q], c.hollow))));
             // A cut-out on the first layer in front of a full second layer: only the front part stands.
             if (oa && ob && !pb && filled(c.a[q]) < 62 && filled(c.b[q]) > 60 && walked[1][size_t(std::max(0, chipB[n]))] > 0) ob = false;
             const size_t t = size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1));
@@ -114,6 +120,10 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             if ((a && !oa) || (b && !ob)) c.ground = true;
         }
         c.object = quarters > 0;
+        // The bottom of a pit: water, or the dark in a hole.
+        int bright = 0;
+        for (int q = 0; q < 4; q++) { const uint32_t k = tone[(filled(c.a[q]) > 32 ? c.a[q] : c.b[q]) & 0x1FFF]; bright += int(k >> 16 & 255) + int(k >> 8 & 255) + int(k & 255); }
+        c.low = c.wall && c.in && !c.object && ((wetCell[n] && lake) || (c.hollow == 2 && bright < 4 * 60));
         if (c.object) {
             int votes[8] = {};
             for (int q = 0; q < 4; q++) {
@@ -216,6 +226,55 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         float last = 0;
         for (int y = H - 1; y >= 0; y--) { Cell& c = at(x, y); if (c.walk) last = c.level; else c.level = last; }
     }
+    // ---- pools and pits: a wall between a floor and water, with the same floor again on the other side, goes down ----
+    struct Pit { std::vector<int> cells; int rows = 0; float rim = 0; int art = -1; };
+    std::vector<Pit> pits;
+    {
+        std::vector<uint8_t> visited(size_t(W * H), 0);
+        for (int i = 0; i < W * H; i++) if (cells[size_t(i)].low && !visited[size_t(i)]) {
+            Pit pit;
+            std::vector<int> todo{i};
+            visited[size_t(i)] = 1;
+            while (!todo.empty()) {
+                const int k = todo.back(); todo.pop_back(); pit.cells.push_back(k);
+                for (int d = 0; d < 4; d++) {
+                    const int x = k % W + (d == 0) - (d == 1), y = k / W + (d == 2) - (d == 3);
+                    if (in(x, y) && at(x, y).low && !visited[size_t(y * W + x)]) { visited[size_t(y * W + x)] = 1; todo.push_back(y * W + x); }
+                }
+            }
+            struct Side { int x, y, rows; };
+            std::vector<Side> down;
+            std::vector<float> rims;
+            int up = 0;
+            for (int k : pit.cells) {
+                const int x = k % W, y = k / W;
+                if (y == 0 || at(x, y - 1).low) continue;
+                int n = 0;
+                while (y - 1 - n >= 0 && n < 9 && at(x, y - 1 - n).wall && at(x, y - 1 - n).in && !at(x, y - 1 - n).low && !at(x, y - 1 - n).over && !at(x, y - 1 - n).holes) n++;
+                if (n == 0 || n == 9 || y - 1 - n < 0 || !at(x, y - 1 - n).walk) { up += n > 0; continue; }
+                const float north = at(x, y - 1 - n).level;
+                int s = y;
+                while (s < H && at(x, s).low) s++;
+                const float south = s < H && at(x, s).walk ? at(x, s).level : north;
+                if (north > south + 4) { up++; continue; }       // the floor behind is higher: a wall that stands in the water
+                down.push_back({x, y, n}); rims.push_back(north);
+            }
+            if (down.empty() || int(down.size()) < up) continue;
+            std::vector<int> rows;
+            for (auto& d : down) rows.push_back(d.rows);
+            std::nth_element(rows.begin(), rows.begin() + long(rows.size() / 2), rows.end());
+            std::nth_element(rims.begin(), rims.begin() + long(rims.size() / 2), rims.end());
+            pit.rows = rows[rows.size() / 2]; pit.rim = rims[rims.size() / 2];
+            for (int k : pit.cells) { Cell& c = cells[size_t(k)]; c.level = pit.rim - float(pit.rows * PX); c.rim = pit.rim; }
+            for (auto& d : down) for (int k = 1; k <= d.rows; k++) {
+                Cell& c = at(d.x, d.y - k);
+                c.inner = true; c.object = false; c.ground = true; c.rim = pit.rim; c.level = pit.rim; c.edge = d.y - d.rows;
+                for (int q = 0; q < 4; q++) out->part[size_t(((d.y - k) * 2 + q / 2) * 128 + d.x * 2 + (q & 1))] = 0;
+                if (k == d.rows && pit.art < 0) pit.art = (d.y - d.rows) * W + d.x;
+            }
+            pits.push_back(pit);
+        }
+    }
     out->ramp.assign(size_t(W * H), 0);
     for (int i = 0; i < W * H; i++) { out->level[size_t(i)] = cells[size_t(i)].level; out->ramp[size_t(i)] = cells[size_t(i)].walk && !cells[size_t(i)].fixed; }
     auto corner = [&](int cx, int cy, const Cell& own) {
@@ -240,6 +299,12 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         if (!c.in) continue;
         const float X = float(x * PX), Y = float(y * PX);
         const float z00 = corner(x, y, c), z10 = corner(x + 1, y, c), z01 = corner(x, y + 1, c), z11 = corner(x + 1, y + 1, c);
+        if (c.inner) {                                      // down from the edge of the floor
+            const float y0 = float(c.edge * PX) + c.rim, zt = c.rim - float((y - c.edge) * PX);
+            quad({X, y0, zt, X, Y, 0.92f, STAGE_GROUND}, {X + PX, y0, zt, X + PX, Y, 0.92f, STAGE_GROUND},
+                 {X + PX, y0, zt - PX, X + PX, Y + PX, 0.84f, STAGE_GROUND}, {X, y0, zt - PX, X, Y + PX, 0.84f, STAGE_GROUND});
+            continue;
+        }
         if (c.ground)
             quad({X, Y + z00, z00, X, Y, 1, STAGE_GROUND}, {X + PX, Y + z10, z10, X + PX, Y, 1, STAGE_GROUND},
                  {X + PX, Y + PX + z11, z11, X + PX, Y + PX, 1, STAGE_GROUND}, {X, Y + PX + z01, z01, X, Y + PX, 1, STAGE_GROUND});
@@ -256,6 +321,28 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 const float z = c.level, b = at(x, y + 1).level, E = Y + PX + z;
                 quad({X, E, z, X, Y + PX - 1, 0.6f, STAGE_GROUND}, {X + PX, E, z, X + PX, Y + PX - 1, 0.6f, STAGE_GROUND},
                      {X + PX, E, b, X + PX, Y + 8, 0.4f, STAGE_GROUND}, {X, E, b, X, Y + 8, 0.4f, STAGE_GROUND});
+            }
+        }
+    }
+    // The sides of a pit, and its bottom where the floor in front hides it from the game's own view.
+    for (auto& pit : pits) for (int k : pit.cells) {
+        const int x = k % W, y = k / W;
+        const Cell& c = cells[size_t(k)];
+        const bool last = y + 1 >= H || !at(x, y + 1).low;
+        const float X = float(x * PX), bottom = c.level;
+        for (int row = 0; row <= (last ? pit.rows : 0); row++) {
+            const float y0 = float((y + row) * PX) + bottom, y1 = y0 + PX;
+            if (row) quad({X, y0, bottom, X, float(y * PX), 0.85f, STAGE_GROUND}, {X + PX, y0, bottom, X + PX, float(y * PX), 0.85f, STAGE_GROUND},
+                          {X + PX, y1, bottom, X + PX, float((y + 1) * PX), 0.85f, STAGE_GROUND}, {X, y1, bottom, X, float((y + 1) * PX), 0.85f, STAGE_GROUND});
+            for (int side = -1; side <= 1; side += 2) {
+                if (in(x + side, y) && (at(x + side, y).low || at(x + side, y).inner)) continue;
+                const float E = side < 0 ? X : X + PX;
+                for (int j = 0; j < pit.rows; j++) {
+                    // The same stones as at the far side.
+                    const int from = pit.art + std::min(j, pit.rows - 1) * W;
+                    const float U = float(from % W * PX), V = float(from / W * PX), t = pit.rim - float(j * PX);
+                    quad({E, y0, t, U, V, 0.62f, STAGE_GROUND}, {E, y1, t, U + PX, V, 0.62f, STAGE_GROUND}, {E, y1, t - PX, U + PX, V + PX, 0.5f, STAGE_GROUND}, {E, y0, t - PX, U, V + PX, 0.5f, STAGE_GROUND});
+                }
             }
         }
     }
@@ -708,7 +795,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     if (first < 0 || lines < 60) { why_ = "no world in the picture"; return false; }
 
     if (field) {
-        if (now.place != place_) { place_ = now.place; moving_.assign(1024, 0); known_ = false; camKnown_ = false; map_.reset(); raw_.clear(); }
+        if (now.place != place_) { place_ = now.place; moving_.assign(1024, 0); lively_.assign(128, 0); colors_.clear(); recheck_ = rechecks_ = 0; known_ = false; camKnown_ = false; map_.reset(); raw_.clear(); }
         if (v->bright[first] == 0) { why_ = "dark"; return false; }
         if (now.raw != raw_ || now.originX != originX_ || now.originY != originY_) {
             raw_.swap(now.raw);
@@ -740,7 +827,10 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     bool tilesNew = false;
     if (v->tiles1 + 0x8000 <= 0x10000 && std::memcmp(rawTiles_.data(), vid + v->tiles1, 0x8000)) { 
         if (moving_.size() != 1024) moving_.assign(1024, 0);
-        if (field && sinceChange_ > 20) for (size_t t = 0; t < 1024; t++) if (std::memcmp(&rawTiles_[t * 32], vid + v->tiles1 + t * 32, 32)) moving_[t] = 1;
+        if (field && sinceChange_ > 20) for (size_t t = 0; t < 1024; t++) if (!moving_[t] && std::memcmp(&rawTiles_[t * 32], vid + v->tiles1 + t * 32, 32)) {
+            moving_[t] = 1;
+            if (!recheck_ && rechecks_ < 6) { recheck_ = 30; rechecks_++; }
+        }
         std::memcpy(rawTiles_.data(), vid + v->tiles1, 0x8000);
         tilesNew = true;
     }
@@ -751,8 +841,21 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     if (f.tilesStamp != tilesStamp_) { f.tiles = tiles_; f.tilesStamp = tilesStamp_; }
     if (f.objectsStamp != objectsStamp_) { f.objects = objects_; f.objectsStamp = objectsStamp_; }
 
+    // A few colours that change by themselves are water as well; many at once are a change of light.
+    if (lively_.size() != 128) lively_.assign(128, 0);
+    if (field && colors_.size() == 128 && sinceChange_ > 20) {
+        int changed = 0;
+        for (size_t i = 0; i < 128; i++) changed += colors_[i] != v->colors[i];
+        if (changed && changed <= 20) for (size_t i = 0; i < 128; i++) if (colors_[i] != v->colors[i] && !lively_[i]) {
+            lively_[i] = 1;
+            if (!recheck_ && rechecks_ < 6) { recheck_ = 30; rechecks_++; }
+        }
+    }
+    colors_.assign(v->colors, v->colors + 128);
+    const bool again = recheck_ > 0 && --recheck_ == 0;
+
     // The scene itself. Tiles may arrive after the map, so it is worked out again a little later.
-    if (!map_ || (field && (sinceChange_ == 0 || sinceChange_ == 12 || sinceChange_ == 60 || sinceChange_ == 150))) {
+    if (!map_ || (field && (sinceChange_ == 0 || sinceChange_ == 12 || sinceChange_ == 60 || sinceChange_ == 150 || again))) {
         StageInput input;
         if (!game.stageMap(r, now, input) || input.w < 1 || input.h < 1 || input.w > 64 || input.h > 64 || input.cells.size() != size_t(input.w * input.h)) { why_ = "map size"; map_.reset(); return false; }
         // Water is as solid as a wall for the game, but it lies flat: it moves by itself, or is plainly blue.
@@ -764,10 +867,12 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
             for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) full &= p[y * 256 + x] != 0;
             if (!full) continue;
             for (int pal = 0; pal < 8; pal++) {
-                int sum[3] = {};
-                for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int c = v->colors[pal * 16 + p[y * 256 + x]]; for (int k = 0; k < 3; k++) sum[k] += c >> (k * 5) & 31; }
+                int sum[3] = {}, alive = 0;
+                for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int e = pal * 16 + p[y * 256 + x], c = v->colors[e]; alive += lively_[size_t(e)]; for (int k = 0; k < 3; k++) sum[k] += c >> (k * 5) & 31; }
                 tone[size_t(pal * 1024 + t)] = uint32_t(sum[0] / 8) << 16 | uint32_t(sum[1] / 8) << 8 | uint32_t(sum[2] / 8);
-                wet[size_t(pal * 1024 + t)] = (moving_.size() == 1024 && moving_[size_t(t)]) || (sum[2] > 14 * 64 && sum[2] > sum[0] * 2 && sum[2] > sum[1] * 5 / 4);
+                const bool blue = sum[2] > 5 * 64 && sum[2] * 5 > sum[0] * 8 && sum[2] * 4 > sum[1] * 5;
+                const bool deepBlue = (sum[2] > 14 * 64 && sum[2] > sum[0] * 2 && sum[2] * 4 > sum[1] * 5) || (sum[2] > 8 * 64 && sum[2] * 2 > sum[0] * 5 && sum[2] * 5 > sum[1] * 9);
+                wet[size_t(pal * 1024 + t)] = uint8_t((moving_[size_t(t)] || deepBlue || (blue && alive >= 6)) | blue << 1);
             }
         }
         map_ = build(input, tiles_.data(), wet.data(), tone.data());
