@@ -314,8 +314,8 @@ void StageGl::bake() {
     glViewport(0, 0, 1024, 1024);
     glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST);
     glEnable(GL_SCISSOR_TEST);
-    const int x0 = std::max(0, int(f_.camX) - 168), y0 = std::max(0, int(f_.camY) - 230);
-    const int x1 = std::min(1024, int(f_.camX) + 424), y1 = std::min(1024, int(f_.camY) + 400);
+    const int x0 = std::max(0, int(f_.camX) - 312), y0 = std::max(0, int(f_.camY) - 374);
+    const int x1 = std::min(1024, int(f_.camX) + 568), y1 = std::min(1024, int(f_.camY) + 544);
     glScissor(x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
     glUseProgram(pBake_);
     glUniform1i(U(pBake_, "words"), 0); glUniform1i(U(pBake_, "part"), 1); glUniform1i(U(pBake_, "tiles"), 2); glUniform1i(U(pBake_, "colors"), 3);

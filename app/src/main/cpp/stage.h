@@ -50,7 +50,7 @@ public:
     bool take(StageFrame& out, uint32_t& seen);    // for the drawing thread; false: nothing newer
     const char* why() const { return why_; }
 
-    static std::shared_ptr<StageMap> build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* tiles, const uint8_t* wet);
+    static std::shared_ptr<StageMap> build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone);
 private:
     bool compose(const uint8_t* r, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
     std::mutex m_;

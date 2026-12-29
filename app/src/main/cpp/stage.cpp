@@ -36,8 +36,8 @@ void Stage::reset() {
 }
 
 // grid: memory from $7E:3000, chips: 512 x 4 tile words, size: layer sizes in cells,
-// tiles: their pixels, 256 x 256. wet: 8 x 1024, for each palette and tile.
-std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* tiles, const uint8_t* wet) {
+// tiles: their pixels, 256 x 256. wet, tone: 8 x 1024, for each palette and tile: is it water; its average colour.
+std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone) {
     uint8_t fill[1024];                            // how many of the 64 pixels of each tile are set
     for (int t = 0; t < 1024; t++) {
         int n = 0;
@@ -247,15 +247,6 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
         if (c.ground)
             quad({X, Y + z00, z00, X, Y, 1, STAGE_GROUND}, {X + PX, Y + z10, z10, X + PX, Y, 1, STAGE_GROUND},
                  {X + PX, Y + PX + z11, z11, X + PX, Y + PX, 1, STAGE_GROUND}, {X, Y + PX + z01, z01, X, Y + PX, 1, STAGE_GROUND});
-        if (c.object && (!c.ground || c.wall)) {            // what a standing thing hides: more of the ground in front of it
-            int s = y + 1;
-            while (s < H && s < y + 12 && !(at(x, s).ground && at(x, s).walk)) s++;
-            if (s < H && s < y + 12) {
-                const float V = float(s * PX), z = c.level - 0.6f;
-                quad({X, Y + z, z, X, V, 0.62f, STAGE_FILL}, {X + PX, Y + z, z, X + PX, V, 0.62f, STAGE_FILL},
-                     {X + PX, Y + PX + z, z, X + PX, V + PX, 0.62f, STAGE_FILL}, {X, Y + PX + z, z, X, V + PX, 0.62f, STAGE_FILL});
-            }
-        }
         if (c.walk && c.level > 1) {                        // the open sides of raised ground
             for (int side = -1; side <= 1; side += 2) {
                 const int nx = x + side;
@@ -545,6 +536,128 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
                  {E, y, r.z, U, base, 0.46f, STAGE_OBJECT}, {E, yb, r.z, U, base, 0.60f, STAGE_OBJECT});
         }
     }
+    // ---- floor that is missing: under things that stand, and holes in the picture ----
+    // Copied from the nearest real floor. An even distance keeps patterns of two tiles, like bricks, in step.
+    {
+        std::vector<uint8_t> floor(size_t(W * H), 0), hole(size_t(W * H), 0);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            const Cell& c = at(x, y);
+            const size_t n = size_t(y * W + x);
+            int full = 0, some = 0;
+            for (int q = 0; q < 4; q++) {
+                const int p = out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))];
+                const int k = std::max(p & 1 ? 0 : filled(c.a[q]), p & 2 ? 0 : filled(c.b[q]));
+                full += k == 64; some += k > 0;
+            }
+            const bool common = (chipA[n] >= 0 && used[0][size_t(chipA[n])] > 2 && filled(c.a[0]) == 64) || (chipB[n] >= 0 && used[1][size_t(chipB[n])] > 2);
+            floor[n] = full == 4 && c.walk && !c.object && !c.ramp && common;
+            hole[n] = full < 4 && (c.object || some > 0 || !c.in);
+        }
+        std::vector<StageVertex> under;
+        auto patch = [&](int x, float z, float top, int sx, int sy) {
+            const float X = float(x * PX), U0 = float(sx * PX), V0 = float(sy * PX);
+            // A hair larger than the hole, so that no crack stays open.
+            const float o = 0.15f, l = X - o, e = X + PX + o, t = top - o, d = top + PX + o;
+            const StageVertex p{l, t, z, U0, V0, 1, STAGE_FILL}, q{e, t, z, U0 + PX, V0, 1, STAGE_FILL}, m{e, d, z, U0 + PX, V0 + PX, 1, STAGE_FILL}, n{l, d, z, U0, V0 + PX, 1, STAGE_FILL};
+            under.insert(under.end(), {p, q, m, p, m, n});
+        };
+        constexpr int FAR = 9;
+        // The kind of floor: the average colour of a cell.
+        struct Tone { int r, g, b; };
+        auto toneOf = [&](int x, int y) {
+            const Cell& c = at(x, y);
+            Tone t{0, 0, 0};
+            for (int q = 0; q < 4; q++) { const uint32_t k = tone[(filled(c.a[q]) == 64 ? c.a[q] : c.b[q]) & 0x1FFF]; t.r += int(k >> 16 & 255); t.g += int(k >> 8 & 255); t.b += int(k & 255); }
+            return t;
+        };
+        auto alike = [](const Tone& a, const Tone& b) { return std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b) < 110; };   // of 1000 for each part
+        std::vector<Tone> kind(size_t(W * H), Tone{0, 0, 0});
+        std::vector<uint8_t> known(size_t(W * H), 0);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (floor[size_t(y * W + x)]) { kind[size_t(y * W + x)] = toneOf(x, y); known[size_t(y * W + x)] = 1; }
+        // Cells with nothing drawn at all are a gap when there are few of them; the dark around a room is large or at the edge.
+        std::vector<uint8_t> visited(size_t(W * H), 0);
+        for (int i = 0; i < W * H; i++) if (!cells[size_t(i)].in && !visited[size_t(i)]) {
+            std::vector<int> todo{i}, all;
+            visited[size_t(i)] = 1;
+            bool rim = false;
+            while (!todo.empty()) {
+                const int k = todo.back(); todo.pop_back(); all.push_back(k);
+                for (int d = 0; d < 4; d++) {
+                    const int x = k % W + (d == 0) - (d == 1), y = k / W + (d == 2) - (d == 3);
+                    if (!in(x, y)) { rim = true; continue; }
+                    if (!at(x, y).in && !visited[size_t(y * W + x)]) { visited[size_t(y * W + x)] = 1; todo.push_back(y * W + x); }
+                }
+            }
+            if (rim || all.size() > 24) for (int k : all) hole[size_t(k)] = 0;
+        }
+        // A path or street with the same floor at both ends of a hole goes on through it; the shorter way wins.
+        std::vector<int> open;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            const size_t n = size_t(y * W + x);
+            if (!hole[n]) continue;
+            int best = 99;
+            for (int axis = 0; axis < 2; axis++) {
+                int reach[2] = {99, 99};
+                Tone end[2] = {};
+                for (int side = 0; side < 2; side++) for (int k = 1; k <= 7; k++) {
+                    const int d = side ? k : -k, i = axis ? x : x + d, j = axis ? y + d : y;
+                    if (!in(i, j) || !(floor[size_t(j * W + i)] || hole[size_t(j * W + i)])) break;
+                    if (floor[size_t(j * W + i)]) { reach[side] = k; end[side] = toneOf(i, j); break; }
+                }
+                if (reach[0] + reach[1] < best && alike(end[0], end[1])) { best = reach[0] + reach[1]; kind[n] = end[0]; known[n] = 1; }
+            }
+            if (!known[n]) open.push_back(int(n));
+        }
+        // The rest takes what most of its neighbours have, from the outside in.
+        for (int pass = 0; pass < 12 && !open.empty(); pass++) {
+            std::vector<int> later;
+            std::vector<std::pair<int, Tone>> now;
+            for (int k : open) {
+                int best = 0;
+                Tone pick{};
+                for (int d = 0; d < 9; d++) {
+                    const int i = k % W + d % 3 - 1, j = k / W + d / 3 - 1;
+                    if (d == 4 || !in(i, j) || !known[size_t(j * W + i)]) continue;
+                    int votes = 0;
+                    for (int e = 0; e < 9; e++) {
+                        const int p = k % W + e % 3 - 1, q = k / W + e / 3 - 1;
+                        if (e != 4 && in(p, q) && known[size_t(q * W + p)] && alike(kind[size_t(q * W + p)], kind[size_t(j * W + i)])) votes += e % 2 ? 3 : 1;
+                    }
+                    if (votes > best) { best = votes; pick = kind[size_t(j * W + i)]; }
+                }
+                if (best) now.push_back({k, pick}); else later.push_back(k);
+            }
+            for (auto& f : now) { kind[size_t(f.first)] = f.second; known[size_t(f.first)] = 1; }
+            open.swap(later);
+        }
+        auto nearest = [&](int x, int y, int like, float level, int& sx, int& sy) {
+            int best = 1 << 20;
+            for (int j = std::max(0, y - FAR); j <= std::min(H - 1, y + FAR); j++) for (int i = std::max(0, x - FAR); i <= std::min(W - 1, x + FAR); i++) {
+                if (!floor[size_t(j * W + i)]) continue;
+                const int dx = std::abs(i - x), dy = std::abs(j - y);
+                const int score = (dx + dy) * 4 + ((dx & 1) + (dy & 1)) * 12 + (std::fabs(at(i, j).level - level) > 4 ? 60 : 0)
+                    + (known[size_t(like)] && !alike(kind[size_t(j * W + i)], kind[size_t(like)]) ? 400 : 0);
+                if (score < best) { best = score; sx = i; sy = j; }
+            }
+            return best < 1 << 20;
+        };
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            Cell& c = at(x, y);
+            if (!hole[size_t(y * W + x)]) continue;
+            int sx = 0, sy = 0;
+            if (nearest(x, y, y * W + x, c.level, sx, sy)) patch(x, c.level - 0.12f, float(y * PX) + c.level - 0.12f, sx, sy);
+        }
+        // Behind raised ground, where the lower floor begins again.
+        for (int y = 1; y < H; y++) for (int x = 0; x < W; x++) {
+            const Cell &c = at(x, y), &n = at(x, y - 1);
+            if (!c.in || !n.in || !c.walk || !n.walk || !c.fixed || !n.fixed || n.level > c.level - 4) continue;
+            int sx = 0, sy = 0;
+            if (!nearest(x, y - 1, (y - 1) * W + x, n.level, sx, sy)) continue;
+            for (int k = 0; k < int(c.level - n.level) / PX; k++) patch(x, n.level - 0.12f, float((y + k) * PX) + n.level - 0.12f, sx, sy);
+        }
+        v.insert(v.begin() + long(out->standing), under.begin(), under.end());
+        out->standing += under.size();
+    }
     return out;
 }
 
@@ -649,6 +762,7 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
     if (!map_ || (field && (sinceChange_ == 0 || sinceChange_ == 12 || sinceChange_ == 60 || sinceChange_ == 150))) {
         // Water is as solid as a wall for the game, but it lies flat: it moves by itself, or is plainly blue.
         std::vector<uint8_t> wet(8192, 0);
+        std::vector<uint32_t> tone(8192, 0);
         for (int t = 0; t < 1024; t++) {
             const uint8_t* p = &tiles_[size_t((t / 32) * 8 * 256 + (t % 32) * 8)];
             bool full = true;
@@ -657,10 +771,11 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
             for (int pal = 0; pal < 8; pal++) {
                 int sum[3] = {};
                 for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int c = v->colors[pal * 16 + p[y * 256 + x]]; for (int k = 0; k < 3; k++) sum[k] += c >> (k * 5) & 31; }
+                tone[size_t(pal * 1024 + t)] = uint32_t(sum[0] / 8) << 16 | uint32_t(sum[1] / 8) << 8 | uint32_t(sum[2] / 8);
                 wet[size_t(pal * 1024 + t)] = (moving_.size() == 1024 && moving_[size_t(t)]) || (sum[2] > 14 * 64 && sum[2] > sum[0] * 2 && sum[2] > sum[1] * 5 / 4);
             }
         }
-        map_ = build(grid_.data(), chips_.data(), size_, tiles_.data(), wet.data());
+        map_ = build(grid_.data(), chips_.data(), size_, tiles_.data(), wet.data(), tone.data());
     }
     if (sinceChange_ < 1000) sinceChange_++;
     f.map = map_;
