@@ -15,6 +15,8 @@ struct StageMap {
     std::vector<uint16_t> words;                   // 128 x 128 pairs: first and second layer
     std::vector<uint8_t> part;                     // 128 x 128: bit 0/1: this layer belongs to a standing object
     std::vector<float> level;                      // height of the ground of each cell
+    std::vector<float> front;                      // where the thing in a cell stands, south edge; 0: nothing
+    std::vector<uint8_t> hides;                    // its picture is drawn over people
     std::vector<uint8_t> ramp;                     // stairs and slopes
     std::vector<StageVertex> verts;                // triangles; those that stand come after `standing`
     size_t standing = 0;

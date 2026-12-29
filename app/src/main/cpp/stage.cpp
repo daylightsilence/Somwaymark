@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 namespace {
 constexpr size_t GRID = 0x3000, CHIPS = 0xB000, CHIPS_SIZE = 0x1000, PROPS = 0x7000;
@@ -295,11 +296,11 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
 
     // A column of standing picture. foot: the row it stands on, which is lower than bottom when it hangs over;
     // tall: rows that go straight up from there, the rest is roof.
-    struct Run { int top, bottom, tall, foot, color; float z; bool thin, hangs, flush; };       // flush: raised ground goes on behind its top
+    struct Run { int top, bottom, tall, foot, color; float z; bool thin, hangs, flush; int unit = -1; };       // unit: part of one whole thing; flush: raised ground goes on behind its top
     std::vector<std::vector<Run>> runs(static_cast<size_t>(W));
     for (int x = 0; x < W; x++) for (int y = H - 1; y >= 0; y--) {
         if (!at(x, y).object) continue;
-        Run r{y, y, 0, y, at(x, y).color, at(x, y).level, true, at(x, y).walk && at(x, y).over, false};
+        Run r{y, y, 0, y, at(x, y).color, at(x, y).level, true, at(x, y).walk && at(x, y).over, false, -1};
         // The next thing begins where a solid row comes after an open one that only hangs over.
         while (r.top > 0 && at(x, r.top - 1).object && !(at(x, r.top - 1).wall && at(x, r.top).walk && at(x, r.top).over)) r.top--;
         const int n = r.bottom - r.top + 1;
@@ -318,9 +319,84 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
         runs[size_t(x)].push_back(r);
         y = r.top;
     }
+    auto pixel = [&](int px, int py) {
+        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
+        for (int l = 0; l < 2; l++) if (out->part[t] >> l & 1) {
+            const int word = out->words[t * 2 + size_t(l)], n = word & 0x3FF;
+            const int i = word & 0x4000 ? 7 - (px & 7) : px & 7, j = word & 0x8000 ? 7 - (py & 7) : py & 7;
+            if (tiles[((n >> 5) * 8 + j) * 256 + (n & 31) * 8 + i]) return true;
+        }
+        return false;
+    };
+
+    // Pieces whose pictures run into each other across a seam are one thing, whatever their colours: a tent with
+    // its sign, its way in and its counter. The whole thing then stands on one line, so that nothing comes apart.
+    // Where that would join too much, such as a hedge along a street, the colours have to agree as well.
+    {
+        std::vector<Run*> list;
+        std::vector<int> column;
+        for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) { list.push_back(&r); column.push_back(x); }
+        std::vector<int> firstOf(size_t(W) + 1, 0);
+        for (int c : column) firstOf[size_t(c) + 1]++;
+        for (int x = 0; x < W; x++) firstOf[size_t(x) + 1] += firstOf[size_t(x)];
+        std::vector<int> parent(list.size());
+        std::function<int(int)> root = [&](int i) { while (parent[size_t(i)] != i) i = parent[size_t(i)] = parent[size_t(parent[size_t(i)])]; return i; };
+        for (int strict = 0; strict < 2; strict++) {
+            for (size_t i = 0; i < parent.size(); i++) parent[i] = int(i);
+            for (size_t i = 0; i < list.size(); i++) if (list[i]->unit < 0 && column[i] + 1 < W)
+                for (int j = firstOf[size_t(column[i]) + 1]; j < firstOf[size_t(column[i]) + 2]; j++) {
+                    Run &l = *list[i], &o = *list[size_t(j)];
+                    if (o.unit >= 0 || (strict && o.color != l.color)) continue;
+                    const int seam = (column[i] + 1) * PX;
+                    int touch = 0;
+                    for (int py = std::max(l.top, o.top) * PX; py < (std::min(l.bottom, o.bottom) + 1) * PX; py++) touch += pixel(seam - 1, py) && pixel(seam, py);
+                    if (touch >= 5) parent[size_t(root(int(i)))] = root(j);
+                }
+            struct Unit { int left = 99, right = -1, top = 99, low = -1, high = 99, columns = 0, ragged = 0, cells = 0; bool flush = false; std::vector<int> tall; };
+            std::vector<Unit> units(list.size());
+            for (size_t i = 0; i < list.size(); i++) if (list[i]->unit < 0) {
+                const Run& r = *list[i];
+                Unit& u = units[size_t(root(int(i)))];
+                u.left = std::min(u.left, column[i]); u.right = std::max(u.right, column[i]);
+                u.top = std::min(u.top, r.top); u.columns++; u.flush |= r.flush;
+                for (int y = r.top; y <= r.bottom; y++) { u.cells++; u.ragged += ragged[size_t(y * W + column[i])]; }
+                if (!r.hangs) u.low = std::max(u.low, r.bottom);
+            }
+            // How far do the feet lie apart? What ends higher between two legs is an arch and does not count.
+            std::vector<std::vector<int>> members(list.size());
+            for (size_t i = 0; i < list.size(); i++) if (list[i]->unit < 0) members[size_t(root(int(i)))].push_back(int(i));
+            auto between = [&](const std::vector<int>& all, int x, int y) {      // does the thing reach row y on both sides of x?
+                bool l = false, o = false;
+                for (int k : all) if (list[size_t(k)]->bottom >= y) { l |= column[size_t(k)] < x; o |= column[size_t(k)] > x; }
+                return l && o;
+            };
+            for (size_t u = 0; u < units.size(); u++) if (members[u].size() > 1 && units[u].right - units[u].left < 12) for (int k : members[u]) {
+                const Run& r = *list[size_t(k)];
+                if (!r.hangs && !between(members[u], column[size_t(k)], r.bottom + 1)) units[u].high = std::min(units[u].high, r.bottom);
+            }
+            auto fits = [](const Unit& u) { return u.columns > 1 && !u.flush && u.low >= 0 && u.right - u.left < 12 && u.low - u.top < 12 && u.low - u.high <= 3; };
+            for (size_t i = 0; i < list.size(); i++) if (list[i]->unit < 0) {
+                Unit& u = units[size_t(root(int(i)))];
+                if (fits(u) && !list[i]->hangs && list[i]->bottom >= u.low - 1) u.tall.push_back(list[i]->tall + u.low - list[i]->bottom);
+            }
+            for (size_t i = 0; i < list.size(); i++) if (list[i]->unit < 0) {
+                Unit& u = units[size_t(root(int(i)))];
+                if (!fits(u) || u.tall.empty()) continue;
+                Run& r = *list[i];
+                std::nth_element(u.tall.begin(), u.tall.begin() + long(u.tall.size() / 2), u.tall.end());
+                const bool whole = u.ragged * 2 > u.cells;
+                r.unit = strict * 100000 + root(int(i));
+                r.foot = u.low; r.thin = whole || u.tall[u.tall.size() / 2] >= u.low - u.top + 1;
+                r.tall = r.thin ? u.low - u.top + 1 : u.tall[u.tall.size() / 2];
+                float z = 0;
+                for (int x = u.left; x <= u.right; x++) z = std::max(z, at(x, u.low).level);
+                r.z = z;
+            }
+        }
+    }
     // A piece between two others of its colour that reach further down is their recess, such as a doorway.
     for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
-        if (r.hangs) continue;
+        if (r.hangs || r.unit >= 0) continue;
         int found[2] = {-1, -1};
         for (int side = 0; side < 2; side++) for (int i = 1; i <= 4 && found[side] < 0; i++) {
             const int nx = side ? x + i : x - i;
@@ -329,14 +405,55 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
         }
         if (found[0] >= 0 && found[0] == found[1]) r.hangs = true;
     }
+    // The inside of a tent or stall: what is seen below its arch, if that picture is not used as floor anywhere else.
+    {
+        struct Gap { int x, y; const Run* over; };
+        std::vector<Gap> gaps;
+        std::vector<uint8_t> inside(size_t(W * H), 0);
+        for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) if (r.unit >= 0 && r.thin) {
+            for (int y = r.bottom + 1; y <= r.foot && y < H && !at(x, y).object; y++) {
+                bool side[2] = {false, false};
+                for (int i = 1; i < 12; i++) for (int d = 0; d < 2; d++) {
+                    const int nx = d ? x + i : x - i;
+                    if (nx >= 0 && nx < W) for (auto& o : runs[size_t(nx)]) side[d] |= o.unit == r.unit && o.top <= y && o.bottom >= y;
+                }
+                if (!side[0] || !side[1]) break;
+                inside[size_t(y * W + x)] = 1;
+                gaps.push_back({x, y, &r});
+            }
+        }
+        std::vector<int> seen[2];
+        for (int l = 0; l < 2; l++) seen[l].assign(512, 0);
+        for (int i = 0; i < W * H; i++) if (inside[size_t(i)]) {
+            if (chipA[size_t(i)] >= 0) seen[0][size_t(chipA[size_t(i)])]++;
+            if (chipB[size_t(i)] >= 0) seen[1][size_t(chipB[size_t(i)])]++;
+        }
+        std::vector<std::pair<int, Run>> more;
+        for (auto& g : gaps) {
+            Cell& c = at(g.x, g.y);
+            const size_t n = size_t(g.y * W + g.x);
+            bool mine = false;
+            for (int l = 0; l < 2; l++) {
+                const int chip = l ? chipB[n] : chipA[n];
+                if (chip < 0 || seen[l][size_t(chip)] < used[l][size_t(chip)]) continue;       // also lies somewhere else
+                for (int q = 0; q < 4; q++) if (filled(l ? c.b[q] : c.a[q])) { out->part[size_t((g.y * 2 + q / 2) * 128 + g.x * 2 + (q & 1))] |= uint8_t(1 << l); mine = true; }
+            }
+            if (!mine) continue;
+            c.object = true; c.over = false; c.color = g.over->color;
+            Run add = *g.over;
+            add.top = add.bottom = g.y; add.hangs = true;
+            more.push_back({g.x, add});
+        }
+        for (auto& a : more) runs[size_t(a.first)].push_back(a.second);
+    }
     // Neighbours of the same colour are one thing. On the same line they get the same height and depth...
     auto beside = [&](int x, const Run& r) -> Run* {
         if (x < 0 || x >= W) return nullptr;
-        for (auto& o : runs[size_t(x)]) if (o.color == r.color && o.bottom == r.bottom && !o.hangs) return &o;
+        for (auto& o : runs[size_t(x)]) if (o.color == r.color && o.bottom == r.bottom && !o.hangs && o.unit < 0) return &o;
         return nullptr;
     };
     for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
-        if (r.hangs || beside(x - 1, r)) continue;
+        if (r.hangs || r.unit >= 0 || beside(x - 1, r)) continue;
         std::vector<Run*> strip{&r};
         for (int i = x + 1; Run* o = beside(i, r); i++) strip.push_back(o);
         if (strip.size() < 2) continue;
@@ -353,7 +470,7 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
     }
     // ...and what hangs over, like the sides of a tree top or the eaves of a roof, stands where the rest does.
     for (int pass = 0; pass < 6; pass++) for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
-        if (!r.hangs || r.foot != r.bottom) continue;
+        if (!r.hangs || r.unit >= 0 || r.foot != r.bottom) continue;
         for (int side = -1; side <= 1; side += 2) if (x + side >= 0 && x + side < W) for (auto& o : runs[size_t(x + side)])
             if (o.color == r.color && o.top <= r.bottom && o.bottom >= r.top && o.foot > r.foot && o.foot - r.bottom <= 6 && (!o.hangs || o.foot != o.bottom)) {
                 r.foot = o.foot; r.tall = o.tall; r.z = o.z; r.thin = o.thin;
@@ -361,18 +478,15 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
     }
 
     // Pixels of what stands, and the upright plane each cell is part of.
+    out->front.assign(size_t(W * H), 0);
+    out->hides.assign(size_t(W * H), 0);
+    for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) for (int y = r.top; y <= r.bottom; y++) {
+        out->front[size_t(y * W + x)] = float((r.foot + 1) * PX) + r.z;
+        out->hides[size_t(y * W + x)] = at(x, y).over;
+    }
     std::vector<int> plane(size_t(W * H), 0);
     for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) if (r.thin)
         for (int y = r.top; y <= r.bottom; y++) plane[size_t(y * W + x)] = (r.foot + 1) * 1000 + int(r.z);
-    auto pixel = [&](int px, int py) {
-        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
-        for (int l = 0; l < 2; l++) if (out->part[t] >> l & 1) {
-            const int word = out->words[t * 2 + size_t(l)], n = word & 0x3FF;
-            const int i = word & 0x4000 ? 7 - (px & 7) : px & 7, j = word & 0x8000 ? 7 - (py & 7) : py & 7;
-            if (tiles[((n >> 5) * 8 + j) * 256 + (n & 31) * 8 + i]) return true;
-        }
-        return false;
-    };
     auto joined = [&](int px, int py, int id) { return px >= 0 && py >= 0 && px < W * PX && py < H * PX && plane[size_t((py / PX) * W + px / PX)] == id && pixel(px, py); };
     constexpr float DEEP = 5;                       // of trees, fences and thin walls
 
@@ -423,7 +537,7 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
             bool hidden = false;
             const int nx = x + side;
             if (nx >= 0 && nx < W) for (auto& o : runs[size_t(nx)])
-                hidden |= !o.thin && !o.hangs && o.bottom >= r.bottom && o.top <= r.top + 1 && o.tall + (o.bottom - r.bottom) >= r.tall;
+                hidden |= (o.unit >= 0 && o.unit == r.unit && !o.hangs && o.bottom >= r.bottom && o.top <= r.top) || (!o.thin && !o.hangs && o.bottom >= r.bottom && o.top <= r.top + 1 && o.tall + (o.bottom - r.bottom) >= r.tall);
             if (hidden) continue;
             // The colours of the corner run back evenly, instead of a second, squeezed front.
             const float E = side < 0 ? X : X + PX, U = side < 0 ? X + 1.5f : X + PX - 1.5f, vt = base - float(r.tall * PX);
@@ -576,7 +690,7 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
     tint(0x10, f.addObj, f.halfObj);
 
     // ---- sprites ----
-    struct Part { int x, y, size, tile, palette, flip, owner; };
+    struct Part { int x, y, size, tile, palette, flip, owner, level; };
     static const int SIZES[8][2] = {{8, 16}, {8, 32}, {8, 64}, {16, 32}, {16, 64}, {32, 64}, {16, 32}, {16, 32}};
     std::vector<Part> parts;
     auto flatLine = [&](int y) { return y >= 0 && y < 224 && (panel(v, y)); };
@@ -588,7 +702,7 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
         if (p.y >= 240) p.y -= 256;
         if (p.x <= -p.size || p.y >= 224 || p.y + p.size <= 0) continue;
         if (flatLine(std::max(0, p.y)) && flatLine(std::min(223, p.y + p.size - 1))) continue;
-        p.tile = o[2] | (o[3] & 1) << 8; p.palette = o[3] >> 1 & 7; p.flip = o[3] >> 6; p.owner = -1;
+        p.tile = o[2] | (o[3] & 1) << 8; p.palette = o[3] >> 1 & 7; p.flip = o[3] >> 6; p.owner = -1; p.level = o[3] >> 4 & 3;
         parts.push_back(p);
     }
     std::vector<float> foot;                       // the line each group stands on, in the picture
@@ -650,7 +764,24 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
         }
         const float fx = camX_ + middle[g], fy = camY_ + foot[g] + 1;
         // On stairs a step forward and up: the same place in the picture, but clear of the steps.
-        const float ground = level(fx, fy - 3), z = ground + (ramp(fx, fy - 3) ? 12.f : 0.f), y = fy + z, deep = 3;
+        float ground = level(fx, fy - 3), z = ground + (ramp(fx, fy - 3) ? 12.f : 0.f);
+        // The game says who is in front. Someone it draws over a thing, though they stand further back, like a
+        // merchant in a tent, comes forward to that thing's front, along the line of sight.
+        {
+            int before = 0, behind = 0;
+            float reach = 0;
+            for (auto& p : parts) if (p.owner == int(g)) for (int sy = 4; sy < p.size; sy += 8) for (int sx = 4; sx < p.size; sx += 8) {
+                if (spot(p.x + sx, p.y + sy) < 0) continue;
+                const int cx = int(std::floor((camX_ + float(p.x + sx)) / PX)), cy = int(std::floor((camY_ + float(p.y + sy + 1)) / PX));
+                if (cx < 0 || cy < 0 || cx >= m.w || cy >= m.h) continue;
+                const size_t c = size_t(cy * m.w + cx);
+                if (m.front[c] <= fy + z) continue;
+                if (m.hides[c] && p.level < 3) behind++; else { before++; reach = std::max(reach, m.front[c]); }
+            }
+            const float step = reach + 0.5f - fy - z;
+            if (before > behind && step > 0 && step < 112) { z += step; ground += step; }
+        }
+        const float y = fy + z, deep = 3;
         auto X = [&](int x) { return camX_ + float(x); };
         auto Z = [&](int y) { return z + foot[g] - float(y); };
         auto next = [](int a, int b, int step) { return a >= 0 && b >= 0 && (b - a == step); };
