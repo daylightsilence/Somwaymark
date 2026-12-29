@@ -18,6 +18,8 @@ struct Cell {
     bool object = false, over = false, holes = false, ground = false;
     float level = 0;
     bool fixed = false;
+    bool door = false;
+    int color = -1;                                // the palette most of its standing part uses
 };
 }  // namespace
 
@@ -33,8 +35,15 @@ void Stage::reset() {
 }
 
 // grid: memory from $7E:3000, chips: 512 x 4 tile words, size: layer sizes in cells,
-// fill: how many of the 64 pixels of each of the 1024 tiles are set. wet: 8 x 1024, for each palette and tile.
-std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* fill, const uint8_t* wet) {
+// tiles: their pixels, 256 x 256. wet: 8 x 1024, for each palette and tile.
+std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* tiles, const uint8_t* wet) {
+    uint8_t fill[1024];                            // how many of the 64 pixels of each tile are set
+    for (int t = 0; t < 1024; t++) {
+        int n = 0;
+        const uint8_t* p = tiles + (t / 32) * 8 * 256 + (t % 32) * 8;
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) n += p[y * 256 + x] != 0;
+        fill[t] = uint8_t(n);
+    }
     auto out = std::make_shared<StageMap>();
     const int W = std::max(1, std::min(64, std::max(size[0], size[2]))), H = std::max(1, std::min(64, std::max(size[1], size[3])));
     out->w = W; out->h = H;
@@ -117,7 +126,42 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
             if ((a && !oa) || (b && !ob)) c.ground = true;
         }
         c.object = quarters > 0;
+        if (c.object) {
+            int votes[8] = {};
+            for (int q = 0; q < 4; q++) {
+                const int p = out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))];
+                if (p & 1) votes[c.a[q] >> 10 & 7] += filled(c.a[q]);
+                if (p & 2) votes[c.b[q] >> 10 & 7] += filled(c.b[q]);
+            }
+            c.color = int(std::max_element(votes, votes + 8) - votes);
+        }
         c.holes = c.object && solidPixels < 250;
+    }
+
+    // A doorway one can walk into belongs to its wall: the same colours, wall above and on both sides, and
+    // a piece of the picture that is not used as floor elsewhere.
+    for (int y = 1; y < H; y++) for (int x = 1; x + 1 < W; x++) {
+        Cell& c = at(x, y);
+        const size_t n = size_t(y * W + x);
+        if (c.object || !c.walk || !at(x, y - 1).object) continue;
+        const int color = at(x, y - 1).color;
+        auto side = [&](int d) {
+            for (int i = 1; i <= 3 && in(x + d * i, y); i++) { const Cell& o = at(x + d * i, y); if (o.object && !o.door) return o.wall && o.color == color; }
+            return false;
+        };
+        if (!side(-1) || !side(1)) continue;
+        bool mine = false;
+        for (int l = 0; l < 2; l++) {
+            const int chip = l ? chipB[n] : chipA[n];
+            if (chip < 0 || used[l][size_t(chip)] > 4) continue;
+            for (int q = 0; q < 4; q++) {
+                const uint16_t w = l ? c.b[q] : c.a[q];
+                if (!filled(w) || (w >> 10 & 7) != color) continue;
+                out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))] |= uint8_t(1 << l);
+                mine = true;
+            }
+        }
+        if (mine) { c.object = c.door = true; c.color = color; c.over = false; }
     }
 
     // ---- how high the ground is: plane 2 lies as high as the wall below it is tall ----
@@ -242,23 +286,26 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
                 holes += cells[size_t(k)].holes;
                 for (int d = 0; d < 4; d++) {
                     const int x = k % W + (d == 0) - (d == 1), y = k / W + (d == 2) - (d == 3);
-                    if (in(x, y) && !seen[size_t(y * W + x)] && at(x, y).object) { seen[size_t(y * W + x)] = 1; todo.push_back(y * W + x); }
+                    if (in(x, y) && !seen[size_t(y * W + x)] && at(x, y).object && at(x, y).color == cells[size_t(k)].color) { seen[size_t(y * W + x)] = 1; todo.push_back(y * W + x); }
                 }
             }
             if (holes * 5 >= int(all.size()) * 2) for (int k : all) ragged[size_t(k)] = 1;
         }
     }
 
-    struct Run { int top, bottom, tall; float z; bool thin; int foot; };       // foot: the row it stands on, if it hangs over
+    // A column of standing picture. foot: the row it stands on, which is lower than bottom when it hangs over;
+    // tall: rows that go straight up from there, the rest is roof.
+    struct Run { int top, bottom, tall, foot, color; float z; bool thin, hangs, flush; };       // flush: raised ground goes on behind its top
     std::vector<std::vector<Run>> runs(static_cast<size_t>(W));
     for (int x = 0; x < W; x++) for (int y = H - 1; y >= 0; y--) {
         if (!at(x, y).object) continue;
-        Run r{y, y, 0, at(x, y).level, true, y};
+        Run r{y, y, 0, y, at(x, y).color, at(x, y).level, true, at(x, y).walk && at(x, y).over, false};
         // The next thing begins where a solid row comes after an open one that only hangs over.
         while (r.top > 0 && at(x, r.top - 1).object && !(at(x, r.top - 1).wall && at(x, r.top).walk && at(x, r.top).over)) r.top--;
         const int n = r.bottom - r.top + 1;
         const Cell* north = r.top > 0 ? &at(x, r.top - 1) : nullptr;
         const int step = north && north->walk ? int(std::lround((north->level - r.z) / PX)) : 0;
+        r.flush = step > 0;
         if (step > 0) r.tall = std::min(n, step);
         else if (ragged[size_t(r.bottom * W + x)]) r.tall = std::min(n, 8);
         else while (r.tall < n && r.tall < 8) {
@@ -271,45 +318,117 @@ std::shared_ptr<StageMap> Stage::build(const uint8_t* grid, const uint8_t* chips
         runs[size_t(x)].push_back(r);
         y = r.top;
     }
-    // Neighbours on the same line get the same height, so that a front does not fall apart.
-    for (int x = 1; x < W; x++) for (auto& r : runs[size_t(x)]) for (auto& l : runs[size_t(x - 1)])
-        if (l.bottom == r.bottom && std::abs(l.tall - r.tall) == 1 && !l.thin && !r.thin) r.tall = std::min(r.bottom - r.top + 1, l.tall);
-
-    // The sides of a tree top stand where its trunk does.
-    for (int pass = 0; pass < 3; pass++) for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
-        if (!r.thin || r.foot != r.bottom || !at(x, r.bottom).walk || !at(x, r.bottom).over) continue;
+    // A piece between two others of its colour that reach further down is their recess, such as a doorway.
+    for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
+        if (r.hangs) continue;
+        int found[2] = {-1, -1};
+        for (int side = 0; side < 2; side++) for (int i = 1; i <= 4 && found[side] < 0; i++) {
+            const int nx = side ? x + i : x - i;
+            if (nx < 0 || nx >= W) break;
+            for (auto& o : runs[size_t(nx)]) if (o.color == r.color && !o.hangs && o.bottom > r.bottom && o.bottom <= r.bottom + 3 && o.top <= r.bottom) found[side] = o.bottom;
+        }
+        if (found[0] >= 0 && found[0] == found[1]) r.hangs = true;
+    }
+    // Neighbours of the same colour are one thing. On the same line they get the same height and depth...
+    auto beside = [&](int x, const Run& r) -> Run* {
+        if (x < 0 || x >= W) return nullptr;
+        for (auto& o : runs[size_t(x)]) if (o.color == r.color && o.bottom == r.bottom && !o.hangs) return &o;
+        return nullptr;
+    };
+    for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
+        if (r.hangs || beside(x - 1, r)) continue;
+        std::vector<Run*> strip{&r};
+        for (int i = x + 1; Run* o = beside(i, r); i++) strip.push_back(o);
+        if (strip.size() < 2) continue;
+        std::vector<int> tall;
+        size_t thin = 0;
+        for (auto* o : strip) { tall.push_back(o->tall); thin += o->thin; }
+        std::nth_element(tall.begin(), tall.begin() + long(tall.size() / 2), tall.end());
+        const int t = tall[tall.size() / 2];
+        for (auto* o : strip) {
+            const int n = o->bottom - o->top + 1;
+            if (thin * 2 > strip.size()) { if (n <= 8) o->tall = n; } else o->tall = std::min(n, t);
+            o->thin = o->tall == n && thin * 2 > strip.size();
+        }
+    }
+    // ...and what hangs over, like the sides of a tree top or the eaves of a roof, stands where the rest does.
+    for (int pass = 0; pass < 6; pass++) for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
+        if (!r.hangs || r.foot != r.bottom) continue;
         for (int side = -1; side <= 1; side += 2) if (x + side >= 0 && x + side < W) for (auto& o : runs[size_t(x + side)])
-            if (o.thin && o.top <= r.bottom && o.bottom >= r.top && o.foot > r.bottom && o.foot - r.bottom <= 4 && (o.foot == o.bottom ? at(x + side, o.bottom).wall : true)) r.foot = std::max(r.foot, o.foot);
+            if (o.color == r.color && o.top <= r.bottom && o.bottom >= r.top && o.foot > r.foot && o.foot - r.bottom <= 6 && (!o.hangs || o.foot != o.bottom)) {
+                r.foot = o.foot; r.tall = o.tall; r.z = o.z; r.thin = o.thin;
+            }
     }
 
+    // Pixels of what stands, and the upright plane each cell is part of.
+    std::vector<int> plane(size_t(W * H), 0);
+    for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) if (r.thin)
+        for (int y = r.top; y <= r.bottom; y++) plane[size_t(y * W + x)] = (r.foot + 1) * 1000 + int(r.z);
+    auto pixel = [&](int px, int py) {
+        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
+        for (int l = 0; l < 2; l++) if (out->part[t] >> l & 1) {
+            const int word = out->words[t * 2 + size_t(l)], n = word & 0x3FF;
+            const int i = word & 0x4000 ? 7 - (px & 7) : px & 7, j = word & 0x8000 ? 7 - (py & 7) : py & 7;
+            if (tiles[((n >> 5) * 8 + j) * 256 + (n & 31) * 8 + i]) return true;
+        }
+        return false;
+    };
+    auto joined = [&](int px, int py, int id) { return px >= 0 && py >= 0 && px < W * PX && py < H * PX && plane[size_t((py / PX) * W + px / PX)] == id && pixel(px, py); };
+    constexpr float DEEP = 5;                       // of trees, fences and thin walls
+
     for (int x = 0; x < W; x++) for (auto& r : runs[size_t(x)]) {
-        const float lift = float((r.foot - r.bottom) * PX);
-        r.z += lift;
-        const float X = float(x * PX), base = float((r.bottom + 1) * PX), yb = base + r.z, zt = r.z + float(r.tall * PX), vt = base - float(r.tall * PX);
-        const int layers = r.thin ? 5 : 1;
-        for (int i = layers - 1; i >= 0; i--) {
-            const float d = float(i) * 1.5f, s = i ? 0.72f - 0.06f * float(i) : 1.f;
-            quad({X, yb - d, zt, X, vt, s, STAGE_OBJECT}, {X + PX, yb - d, zt, X + PX, vt, s, STAGE_OBJECT},
-                 {X + PX, yb - d, r.z, X + PX, base, s, STAGE_OBJECT}, {X, yb - d, r.z, X, base, s, STAGE_OBJECT});
+        const float X = float(x * PX), base = float((r.foot + 1) * PX), yb = base + r.z;
+        // Upright rows: one front.
+        const int up = std::min(r.bottom, r.foot), last = std::max(r.top, r.foot - r.tall + 1);
+        if (up >= last) {
+            const float v0 = float(last * PX), v1 = float((up + 1) * PX), z0 = yb - v0, z1 = yb - v1;
+            quad({X, yb, z0, X, v0, 1, STAGE_OBJECT}, {X + PX, yb, z0, X + PX, v0, 1, STAGE_OBJECT},
+                 {X + PX, yb, z1, X + PX, v1, 1, STAGE_OBJECT}, {X, yb, z1, X, v1, 1, STAGE_OBJECT});
+            // Its thickness follows the outline of the picture: every stretch of the edge becomes one clean face.
+            if (r.thin && !r.flush) {
+                const int id = (r.foot + 1) * 1000 + int(r.z);
+                for (int py = last * PX; py < (up + 1) * PX; py++) for (int px = x * PX, from = -1; px <= (x + 1) * PX; px++) {
+                    const bool edge = px < (x + 1) * PX && pixel(px, py) && !joined(px, py - 1, id);
+                    if (edge && from < 0) from = px;
+                    if (!edge && from >= 0) {
+                        const float a = float(from), b = float(px), z = yb - float(py), V = float(py) + 0.5f;
+                        quad({a, yb - DEEP, z, a, V, 0.58f, STAGE_OBJECT}, {b, yb - DEEP, z, b, V, 0.58f, STAGE_OBJECT}, {b, yb, z, b, V, 0.68f, STAGE_OBJECT}, {a, yb, z, a, V, 0.68f, STAGE_OBJECT});
+                        from = -1;
+                    }
+                }
+                for (int side = -1; side <= 1; side += 2) for (int px = x * PX; px < (x + 1) * PX; px++) for (int py = last * PX, from = -1; py <= (up + 1) * PX; py++) {
+                    const bool edge = py < (up + 1) * PX && pixel(px, py) && !joined(px + side, py, id);
+                    if (edge && from < 0) from = py;
+                    if (!edge && from >= 0) {
+                        const float E = float(side < 0 ? px : px + 1), U = float(px) + 0.5f, a = float(from), b = float(py);
+                        quad({E, yb - DEEP, yb - a, U, a, 0.52f, STAGE_OBJECT}, {E, yb, yb - a, U, a, 0.62f, STAGE_OBJECT}, {E, yb, yb - b, U, b, 0.62f, STAGE_OBJECT}, {E, yb - DEEP, yb - b, U, b, 0.52f, STAGE_OBJECT});
+                        from = -1;
+                    }
+                }
+            }
         }
-        float y = yb, z = zt, V = vt;
-        const int roof = r.bottom - r.top + 1 - r.tall;
+        // The roof goes on from the top of the front.
+        const int roof = r.foot - r.tall - r.top + 1;
+        float y = yb, z = r.z + float(r.tall * PX);
+        const float front = z;
         for (int i = 0; i < roof; i++) {
-            const float rise = i < 4 && at(x, r.bottom - r.tall - i).over ? 6.f : 0.f, y2 = y - (PX - rise), z2 = z + rise;
-            const float s = rise > 0 ? 1.04f : 1.f;
-            quad({X, y2, z2, X, V - PX, s, STAGE_OBJECT}, {X + PX, y2, z2, X + PX, V - PX, s, STAGE_OBJECT},
-                 {X + PX, y, z, X + PX, V, s, STAGE_OBJECT}, {X, y, z, X, V, s, STAGE_OBJECT});
-            y = y2; z = z2; V -= PX;
+            const int row = r.foot - r.tall - i;
+            const float rise = i < 4 && at(x, row).over ? 6.f : 0.f, y2 = y - (PX - rise), z2 = z + rise, V = float((row + 1) * PX);
+            if (row <= r.bottom)
+                quad({X, y2, z2, X, V - PX, 1, STAGE_OBJECT}, {X + PX, y2, z2, X + PX, V - PX, 1, STAGE_OBJECT},
+                     {X + PX, y, z, X + PX, V, 1, STAGE_OBJECT}, {X, y, z, X, V, 1, STAGE_OBJECT});
+            y = y2; z = z2;
         }
-        if (roof > 0) for (int side = -1; side <= 1; side += 2) {       // the walls to the left and right
+        if (roof > 0 && !r.hangs) for (int side = -1; side <= 1; side += 2) {       // the walls to the left and right
             bool hidden = false;
             const int nx = x + side;
             if (nx >= 0 && nx < W) for (auto& o : runs[size_t(nx)])
-                hidden |= !o.thin && o.bottom >= r.bottom && o.top <= r.top + 1 && o.tall + (o.bottom - r.bottom) >= r.tall;
+                hidden |= !o.thin && !o.hangs && o.bottom >= r.bottom && o.top <= r.top + 1 && o.tall + (o.bottom - r.bottom) >= r.tall;
             if (hidden) continue;
-            const float E = side < 0 ? X : X + PX, U = side < 0 ? X + 0.5f : X + PX - 0.5f, U2 = side < 0 ? X + PX - 1 : X + 1;
-            quad({E, yb, zt, U, vt, 0.66f, STAGE_OBJECT}, {E, y, z, U2, vt, 0.58f, STAGE_OBJECT},
-                 {E, y, r.z, U2, base, 0.5f, STAGE_OBJECT}, {E, yb, r.z, U, base, 0.6f, STAGE_OBJECT});
+            // The colours of the corner run back evenly, instead of a second, squeezed front.
+            const float E = side < 0 ? X : X + PX, U = side < 0 ? X + 1.5f : X + PX - 1.5f, vt = base - float(r.tall * PX);
+            quad({E, yb, front, U, vt, 0.70f, STAGE_OBJECT}, {E, y, z, U, vt, 0.54f, STAGE_OBJECT},
+                 {E, y, r.z, U, base, 0.46f, STAGE_OBJECT}, {E, yb, r.z, U, base, 0.60f, STAGE_OBJECT});
         }
     }
     return out;
@@ -330,6 +449,8 @@ void decode(const uint8_t* video, uint32_t base, uint32_t second, int count, int
         }
     }
 }
+// Text boxes ($1C00) and battle panels ($7800) have tile maps of their own, and neither the second layer nor sprites.
+bool panel(const WaymarkView* v, int y) { return v->mode[y] != 1 || v->map1[y] == 0x1C00 || v->map1[y] == 0x7800 || !(v->shown[y] & 0x12); }
 int wrap(int d, int size) { d &= size - 1; return d >= size / 2 ? d - size : d; }
 }  // namespace
 
@@ -359,7 +480,7 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
 
     // Lines of the world; the others are panels and text boxes, which use a map of their own.
     int first = -1, lines = 0;
-    for (int y = 0; y < 224; y++) if (v->mode[y] == 1 && v->map1[y] != 0x7800) { if (first < 0) first = y; lines++; }
+    for (int y = 0; y < 224; y++) if (!panel(v, y)) { if (first < 0) first = y; lines++; }
     if (first < 0 || lines < 60) { why_ = "no world in the picture"; return false; }
 
     if (field) {
@@ -412,24 +533,20 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
 
     // The scene itself. Tiles may arrive after the map, so it is worked out again a little later.
     if (!map_ || (field && (sinceChange_ == 0 || sinceChange_ == 12 || sinceChange_ == 60 || sinceChange_ == 150))) {
-        uint8_t fill[1024];
-        for (int t = 0; t < 1024; t++) {
-            int n = 0;
-            const uint8_t* p = &tiles_[size_t((t / 32) * 8 * 256 + (t % 32) * 8)];
-            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) n += p[y * 256 + x] != 0;
-            fill[t] = uint8_t(n);
-        }
         // Water is as solid as a wall for the game, but it lies flat: it moves by itself, or is plainly blue.
         std::vector<uint8_t> wet(8192, 0);
-        for (int t = 0; t < 1024; t++) if (fill[t] == 64) {
+        for (int t = 0; t < 1024; t++) {
             const uint8_t* p = &tiles_[size_t((t / 32) * 8 * 256 + (t % 32) * 8)];
+            bool full = true;
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) full &= p[y * 256 + x] != 0;
+            if (!full) continue;
             for (int pal = 0; pal < 8; pal++) {
                 int sum[3] = {};
                 for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int c = v->colors[pal * 16 + p[y * 256 + x]]; for (int k = 0; k < 3; k++) sum[k] += c >> (k * 5) & 31; }
                 wet[size_t(pal * 1024 + t)] = (moving_.size() == 1024 && moving_[size_t(t)]) || (sum[2] > 14 * 64 && sum[2] > sum[0] * 2 && sum[2] > sum[1] * 5 / 4);
             }
         }
-        map_ = build(grid_.data(), chips_.data(), size_, fill, wet.data());
+        map_ = build(grid_.data(), chips_.data(), size_, tiles_.data(), wet.data());
     }
     if (sinceChange_ < 1000) sinceChange_++;
     f.map = map_;
@@ -459,11 +576,10 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
     tint(0x10, f.addObj, f.halfObj);
 
     // ---- sprites ----
-    f.pieces.clear();
     struct Part { int x, y, size, tile, palette, flip, owner; };
     static const int SIZES[8][2] = {{8, 16}, {8, 32}, {8, 64}, {16, 32}, {16, 64}, {32, 64}, {16, 32}, {16, 32}};
     std::vector<Part> parts;
-    auto flatLine = [&](int y) { return y >= 0 && y < 224 && (v->mode[y] != 1 || v->map1[y] == 0x7800); };
+    auto flatLine = [&](int y) { return y >= 0 && y < 224 && (panel(v, y)); };
     for (int i = 0; i < 128; i++) {
         const uint8_t* o = v->sprites + i * 4;
         const int hi = v->sprites[512 + i / 4] >> (i % 4 * 2);
@@ -512,29 +628,68 @@ bool Stage::compose(const uint8_t* r, const WaymarkView* v, const uint16_t* pict
         foot.push_back(float(bottom)); middle.push_back((left + right) / 2.f);
     }
     // Sprites sit one line lower against the map than their number says.
-    for (size_t i = parts.size(); i-- > 0; ) {     // the first ones are in front
-        const Part& p = parts[i];
-        const float fx = camX_ + middle[size_t(p.owner)], fy = camY_ + foot[size_t(p.owner)] + 1;
+    f.sprites.clear();
+    std::vector<StageSpriteVertex> edges;
+    auto face = [](std::vector<StageSpriteVertex>& to, const StageSpriteVertex& a, const StageSpriteVertex& b, const StageSpriteVertex& c, const StageSpriteVertex& d) { to.insert(to.end(), {a, b, c, a, c, d}); };
+    std::vector<int> who(size_t(320 * 320));        // per group: which pixel of which tile is seen at a place; -1: none
+    for (size_t g = 0; g < foot.size(); g++) {
+        int x0 = 1000, y0 = 1000, x1 = -1000, y1 = -1000;
+        for (auto& p : parts) if (p.owner == int(g)) { x0 = std::min(x0, p.x); y0 = std::min(y0, p.y); x1 = std::max(x1, p.x + p.size); y1 = std::max(y1, p.y + p.size); }
+        const int gw = x1 - x0, gh = y1 - y0;
+        if (gw <= 0 || gh <= 0 || gw > 318 || gh > 318) continue;
+        std::fill(who.begin(), who.begin() + long((gw + 2) * (gh + 2)), -1);
+        auto spot = [&](int x, int y) -> int& { return who[size_t((y - y0 + 1) * (gw + 2) + x - x0 + 1)]; };
+        for (size_t i = parts.size(); i-- > 0; ) {  // the first ones are in front
+            const Part& p = parts[i];
+            if (p.owner != int(g)) continue;
+            for (int y = 0; y < p.size; y++) for (int x = 0; x < p.size; x++) {
+                const int sx = p.flip & 1 ? p.size - 1 - x : x, sy = p.flip & 2 ? p.size - 1 - y : y;
+                const int tx = ((p.tile & 15) * 8 + sx) & 127, ty = (((p.tile >> 4 & 15) * 8 + sy) & 127) + (p.tile & 0x100 ? 128 : 0);
+                if (objects_[size_t(ty * 128 + tx)]) spot(p.x + x, p.y + y) = p.palette << 16 | ty << 8 | tx;
+            }
+        }
+        const float fx = camX_ + middle[g], fy = camY_ + foot[g] + 1;
         // On stairs a step forward and up: the same place in the picture, but clear of the steps.
-        const float z = level(fx, fy - 3) + (ramp(fx, fy - 3) ? 12.f : 0.f), y = fy + z;
-        const int n = p.size / 8;
-        for (int ty = 0; ty < n; ty++) for (int tx = 0; tx < n; tx++) {
-            const int cx = p.flip & 1 ? n - 1 - tx : tx, cy = p.flip & 2 ? n - 1 - ty : ty;
-            StagePiece s;
-            s.x = camX_ + float(p.x + tx * 8);
-            s.y = y + 0.02f * float(parts.size() - i);
-            s.z = z + (foot[size_t(p.owner)] - float(p.y + ty * 8));
-            s.floor = z;
-            s.w = 8; s.h = 8;
-            s.tile = uint16_t((p.tile & 0x100) | (((p.tile >> 4 & 15) + cy) & 15) << 4 | (((p.tile & 15) + cx) & 15));
-            s.palette = uint8_t(p.palette); s.flip = uint8_t(p.flip);
-            f.pieces.push_back(s);
+        const float ground = level(fx, fy - 3), z = ground + (ramp(fx, fy - 3) ? 12.f : 0.f), y = fy + z, deep = 3;
+        auto X = [&](int x) { return camX_ + float(x); };
+        auto Z = [&](int y) { return z + foot[g] - float(y); };
+        auto next = [](int a, int b, int step) { return a >= 0 && b >= 0 && (b - a == step); };
+        for (int py = y0; py < y1; py++) {
+            for (int kind = 0; kind < 2; kind++)    // 0: the front, 1: upper edges
+                for (int px = x0, from = x0, step = 0, open = 0; px <= x1; px++) {
+                    const bool on = px < x1 && spot(px, py) >= 0 && (!kind || spot(px, py - 1) < 0);
+                    bool goes = open && on;
+                    if (goes) {
+                        const int d = spot(px, py) - spot(px - 1, py);
+                        if (px - from == 1 && (d == 1 || d == -1)) step = d;
+                        goes = next(spot(px - 1, py), spot(px, py), step) && step;
+                    }
+                    if (open && !goes) {
+                        const int c = spot(from, py), n = px - from;
+                        const float pal = float((c >> 16) + kind * 8), v = float(c >> 8 & 255) + 0.5f, dir = n > 1 ? float(step) : 1.f;
+                        const float u0 = float(c & 255) + (dir > 0 ? 0.001f : 0.999f), u1 = u0 + dir * (float(n) - 0.002f);
+                        if (kind) face(edges, {X(from), y - deep, Z(py), u0, v, pal, ground}, {X(px), y - deep, Z(py), u1, v, pal, ground}, {X(px), y, Z(py), u1, v, pal, ground}, {X(from), y, Z(py), u0, v, pal, ground});
+                        else face(f.sprites, {X(from), y, Z(py), u0, v, pal, ground}, {X(px), y, Z(py), u1, v, pal, ground}, {X(px), y, Z(py + 1), u1, v, pal, ground}, {X(from), y, Z(py + 1), u0, v, pal, ground});
+                        open = 0;
+                    }
+                    if (on && !open) { open = 1; from = px; step = 0; }
+                }
+        }
+        for (int side = -1; side <= 1; side += 2) for (int px = x0; px < x1; px++) for (int py = y0; py < y1; py++) {
+            const int c = spot(px, py);
+            if (c < 0 || spot(px + side, py) >= 0) continue;
+            const float E = X(side < 0 ? px : px + 1), pal = float((c >> 16) + 16), u = float(c & 255) + 0.5f, v = float(c >> 8 & 255) + 0.5f;
+            face(edges, {E, y - deep, Z(py), u, v, pal, ground}, {E, y, Z(py), u, v, pal, ground}, {E, y, Z(py + 1), u, v, pal, ground}, {E, y - deep, Z(py + 1), u, v, pal, ground});
         }
     }
+    f.edges = f.sprites.size();
+    f.sprites.insert(f.sprites.end(), edges.begin(), edges.end());
 
     f.camX = camX_; f.camY = camY_;
     f.focusX = camX_ + 128; f.focusY = camY_ + 116;
-    f.focusZ = level(f.focusX, f.focusY);
+    // The height follows the ground under the leader, not whatever passes the middle of the picture.
+    if (field && r[0x197] < 0x80) ground_ = level(w16(r, size_t(0x1800 + r[0x197])) / 16.f, w16(r, size_t(0x1880 + r[0x197])) / 16.f - 2);
+    f.focusZ = ground_;
 
     f.marks = marks;
     for (auto& k : f.marks) { k.z = level(k.x, k.y); k.y += k.z; }

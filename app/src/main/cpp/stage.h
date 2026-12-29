@@ -19,7 +19,7 @@ struct StageMap {
     std::vector<StageVertex> verts;                // triangles; those that stand come after `standing`
     size_t standing = 0;
 };
-struct StagePiece { float x, y, z, floor; float w, h; uint16_t tile; uint8_t palette, flip; };   // 8 x 8 pixels; upper left corner
+struct StageSpriteVertex { float x, y, z, u, v, kind, floor; };     // kind: palette, +8: an upper edge, +16: a side
 struct StageMark { float x, y, z; uint32_t rgb; float scale, angle; bool away; };
 struct StageFrame {
     bool on = false;
@@ -30,7 +30,8 @@ struct StageFrame {
     uint16_t colors[256] = {};
     float bright = 1, addBg[3] = {}, halfBg = 1, addObj[3] = {}, halfObj = 1;
     float camX = 0, camY = 0, focusX = 0, focusY = 0, focusZ = 0;
-    std::vector<StagePiece> pieces;
+    std::vector<StageSpriteVertex> sprites;        // triangles; the fronts, then from `edges` on what gives them depth
+    size_t edges = 0;
     std::vector<StageMark> marks;
     std::vector<uint32_t> flat;                    // 256 x 224, RGBA: text and panels, drawn on top
     bool anyFlat = false;
@@ -47,7 +48,7 @@ public:
     bool take(StageFrame& out, uint32_t& seen);    // for the drawing thread; false: nothing newer
     const char* why() const { return why_; }
 
-    static std::shared_ptr<StageMap> build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* fill, const uint8_t* wet);
+    static std::shared_ptr<StageMap> build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* tiles, const uint8_t* wet);
 private:
     bool compose(const uint8_t* r, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
     std::mutex m_;
@@ -61,7 +62,7 @@ private:
     int size_[4] = {};
     int place_ = -1, sinceChange_ = 0, good_ = 0;
     bool known_ = false, camKnown_ = false;
-    float camX_ = 0, camY_ = 0;
+    float camX_ = 0, camY_ = 0, ground_ = 0;
     int lastH_ = 0, lastV_ = 0;
     std::shared_ptr<const StageMap> map_;
 };

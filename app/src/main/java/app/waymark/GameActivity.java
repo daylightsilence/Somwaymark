@@ -98,6 +98,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         screen.crt = prefs.getInt("picture", 0);
         canDeep = Native.stageKnown();
         screen.yaw = prefs.getFloat("stageYaw", 0); screen.pitch = prefs.getFloat("stagePitch", 50); screen.zoom = prefs.getFloat("stageZoom", 1);
+        screen.turn(0, 0);                            // keeps an angle from an older version within the limits
         applySettings();
         restartNeeded = false;
         if (game.file("auto.state").exists()) {
@@ -337,7 +338,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         stick = (x < -0.45f ? PadView.LEFT : x > 0.45f ? PadView.RIGHT : 0) | (y < -0.45f ? PadView.UP : y > 0.45f ? PadView.DOWN : 0);
         emu.keyPad = keys | stick;
         if (stick != 0) fade();
-        if (screen.deep) {
+        if (screen.deep && !prefs.getBoolean("stageLock", true)) {
             // The right stick arrives as Z and RZ on most controllers and as RX and RY on others.
             float rx = far(e.getAxisValue(MotionEvent.AXIS_Z), e.getAxisValue(MotionEvent.AXIS_RX)), ry = far(e.getAxisValue(MotionEvent.AXIS_RZ), e.getAxisValue(MotionEvent.AXIS_RY));
             screen.turnX = Math.abs(rx) < 0.2f ? 0 : rx; screen.turnY = Math.abs(ry) < 0.2f ? 0 : ry;
@@ -478,11 +479,15 @@ public final class GameActivity extends Activity implements PadView.Listener {
         head(l, "Mods");
         if (canDeep) {
             Ui.add(l, Ui.toggle(this, "3D world (test version)", prefs.getBoolean("stage", false), v -> { put("stage", v); refreshMenu(); }), 8);
-            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. Turn the camera with the right stick. The world map, menus and places with a moving background stay in 2D.");
+            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. The world map, menus and places with a moving background stay in 2D.");
             if (prefs.getBoolean("stage", false)) {
                 Ui.add(l, Ui.toggle(this, "Soft distance, glow and warm light", prefs.getBoolean("stageBlur", true), v -> put("stageBlur", v)), 4);
-                Ui.add(l, Ui.row(this, Ui.button(this, "Turn left", false, () -> camera(-15, 0, 1)), Ui.button(this, "Turn right", false, () -> camera(15, 0, 1))), 6);
-                Ui.add(l, Ui.row(this, Ui.button(this, "Look lower", false, () -> camera(0, -8, 1)), Ui.button(this, "Look higher", false, () -> camera(0, 8, 1))), 6);
+                boolean lock = prefs.getBoolean("stageLock", true);
+                Ui.add(l, Ui.toggle(this, "Lock the camera angle", lock, v -> { screen.turnX = screen.turnY = 0; prefs.edit().putBoolean("stageLock", v).apply(); refreshMenu(); }), 4);
+                note(l, lock ? "The right stick does nothing, so the angle stays as you set it here." : "The right stick turns the camera. Lock it once you like the angle.");
+                Ui.add(l, Ui.row(this, Ui.button(this, "Straight", false, () -> angle(0, 50)), Ui.button(this, "From left", false, () -> angle(-18, 46)), Ui.button(this, "From right", false, () -> angle(18, 46)), Ui.button(this, "Low", false, () -> angle(0, 38))), 6);
+                Ui.add(l, Ui.row(this, Ui.button(this, "Turn left", false, () -> camera(-5, 0, 1)), Ui.button(this, "Turn right", false, () -> camera(5, 0, 1))), 6);
+                Ui.add(l, Ui.row(this, Ui.button(this, "Look lower", false, () -> camera(0, -4, 1)), Ui.button(this, "Look higher", false, () -> camera(0, 4, 1))), 6);
                 Ui.add(l, Ui.row(this, Ui.button(this, "Closer", false, () -> camera(0, 0, 1.15f)), Ui.button(this, "Farther", false, () -> camera(0, 0, 1 / 1.15f))), 6);
                 Ui.add(l, Ui.button(this, "Camera back to the middle", false, () -> { screen.yaw = 0; screen.pitch = 50; screen.zoom = 1; camera(0, 0, 1); }), 6);
                 note(l, "3D now: " + Native.stageWhy());
@@ -510,6 +515,8 @@ public final class GameActivity extends Activity implements PadView.Listener {
         root.addView(menu, new FrameLayout.LayoutParams(-1, -1));
         menu.post(() -> { if (menu != null) menu.scrollTo(0, scroll); });
     }
+
+    private void angle(float yaw, float pitch) { screen.yaw = yaw; screen.pitch = pitch; camera(0, 0, 1); }
 
     private void camera(float yaw, float pitch, float zoom) {
         screen.turn(yaw, pitch);

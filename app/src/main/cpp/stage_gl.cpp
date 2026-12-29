@@ -87,29 +87,28 @@ layout(location = 1) in vec2 at;
 layout(location = 2) in vec2 how;     // palette, light
 uniform mat4 mvp;
 uniform vec3 lean;
-uniform vec3 back;
-out vec2 uv; flat out float pal; 
+out vec2 uv; flat out float pal;
 void main() {
     vec3 p = pos;
     if (lean.z > 0.5) { float up = max(p.z - how.y, 0.0); p = vec3(p.x + up * 0.55, p.y - up * 0.30, how.y + 0.5); }
-    p.y -= back.x;
     uv = at; pal = how.x;
     gl_Position = mvp * vec4(p, 1.0);
 })";
 const char* F_SPRITE = R"(in vec2 uv; flat in float pal;
 uniform usampler2D objects; uniform sampler2D colors;
 uniform vec3 add; uniform float scale, bright, dark;
-uniform vec3 back;
 uniform vec4 focus;
 out vec4 color;
 void main() {
     uint c = texelFetch(objects, ivec2(floor(uv)), 0).r;
     if (c == 0u) discard;
     if (dark > 0.0) { color = vec4(0.0, 0.0, 0.0, dark); return; }
-    vec3 k = texelFetch(colors, ivec2(128 + int(pal) * 16 + int(c), 0), 0).rgb;
-    k = pal > 3.5 ? clamp((k + add) * scale, 0.0, 1.0) : k;       // the console tints only these palettes
+    int part = int(pal) >> 3, row = int(pal) & 7;
+    float shade = part == 0 ? 1.0 : part == 1 ? 0.66 : 0.58;
+    vec3 k = texelFetch(colors, ivec2(128 + row * 16 + int(c), 0), 0).rgb;
+    k = row > 3 ? clamp((k + add) * scale, 0.0, 1.0) : k;       // the console tints only these palettes
     float z = 1.0 / gl_FragCoord.w;
-    color = vec4(k * bright * back.y, clamp((abs(z - focus.x) - focus.y * 0.35) / focus.y, 0.0, 1.0) * focus.z);
+    color = vec4(k * bright * shade, clamp((abs(z - focus.x) - focus.y * 0.35) / focus.y, 0.0, 1.0) * focus.z);
 })";
 // A ring on the ground, with a pointer when the place is outside of the picture.
 const char* V_MARK = R"(uniform mat4 mvp;
@@ -190,7 +189,6 @@ GLuint texture(GLenum format, int w, int h, GLenum filter) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     return t;
 }
-struct SpriteVertex { float x, y, z, u, v, pal, floor; };
 
 void multiply(const float* a, const float* b, float* o) {
     for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) { float s = 0; for (int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
@@ -326,19 +324,9 @@ void StageGl::bake() {
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_SCISSOR_TEST);
 
-    std::vector<SpriteVertex> v;
-    v.reserve(f_.pieces.size() * 6);
-    for (auto& p : f_.pieces) {
-        const float u = float((p.tile & 15) * 8), t = float((p.tile >> 4) * 8), e = 0.001f;
-        const float u0 = p.flip & 1 ? u + 8 - e : u + e, u1 = p.flip & 1 ? u + e : u + 8 - e, t0 = p.flip & 2 ? t + 8 - e : t + e, t1 = p.flip & 2 ? t + e : t + 8 - e;
-        const float pal = p.palette;
-        SpriteVertex a{p.x, p.y, p.z, u0, t0, pal, p.floor}, b{p.x + p.w, p.y, p.z, u1, t0, pal, p.floor},
-            c{p.x + p.w, p.y, p.z - p.h, u1, t1, pal, p.floor}, d{p.x, p.y, p.z - p.h, u0, t1, pal, p.floor};
-        v.insert(v.end(), {a, b, c, a, c, d});
-    }
     glBindVertexArray(vaSprite_);
     glBindBuffer(GL_ARRAY_BUFFER, vbSprite_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(v.size() * sizeof(SpriteVertex)), v.data(), GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(f_.sprites.size() * sizeof(StageSpriteVertex)), f_.sprites.data(), GL_STREAM_DRAW);
     glBindTexture(GL_TEXTURE_2D, tFlat_);              // unit 3 is active
     if (f_.anyFlat) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 224, GL_RGBA, GL_UNSIGNED_BYTE, f_.flat.data());
 }
@@ -356,7 +344,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
         glUniform4f(U(p, "window"), f_.camX, f_.camY, f_.camX + 256, f_.camY + 224);
         bind(0, tBaked_[0]); bind(1, tBaked_[1]);
     };
-    const GLsizei sprites = GLsizei(f_.pieces.size() * 6);
+    const GLsizei sprites = GLsizei(f_.sprites.size()), fronts = GLsizei(f_.edges);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDepthMask(GL_TRUE);
     // Ground, then what stands on it.
     common(pMap_); mapInputs(pMap_);
@@ -380,8 +368,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     glBindVertexArray(vaSprite_);
     glUniform1f(U(pSprite_, "dark"), 0.34f);
     glUniform3f(U(pSprite_, "lean"), 0, 0, 1);
-    glUniform3f(U(pSprite_, "back"), 0, 1, 0);
-    if (sprites) glDrawArrays(GL_TRIANGLES, 0, sprites);
+    if (fronts) glDrawArrays(GL_TRIANGLES, 0, fronts);
     glDisable(GL_STENCIL_TEST);
 
     // Markers lie on the ground, so people walk over them.
@@ -401,16 +388,12 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     glBindVertexArray(vaMap_);
     glDrawArrays(GL_TRIANGLES, mapStanding_, mapCount_ - mapStanding_);
 
-    // Sprites are a few slices deep. The front one comes last and wins.
     common(pSprite_);
     bind(0, tObjects_); bind(1, tColors_);
     glBindVertexArray(vaSprite_);
     glUniform1f(U(pSprite_, "dark"), 0);
     glUniform3f(U(pSprite_, "lean"), 0, 0, 0);
-    if (sprites) for (int i = 2; i >= 0; i--) {
-        glUniform3f(U(pSprite_, "back"), float(i) * 1.1f, i ? 0.62f - 0.06f * float(i) : 1.f, 0);
-        glDrawArrays(GL_TRIANGLES, 0, sprites);
-    }
+    if (sprites) glDrawArrays(GL_TRIANGLES, 0, sprites);
 }
 
 bool StageGl::draw(int width, int height, const StageLook& look) {

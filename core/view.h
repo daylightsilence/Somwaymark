@@ -2,10 +2,11 @@
 // core/patch.sh) and the app.
 #pragma once
 #include <stdint.h>
-#define WAYMARK_VIEW 1
+#define WAYMARK_VIEW 2
 struct WaymarkView {
     uint32_t version;
     uint8_t mode[240];            // background mode of each line, 0xFF: dark
+    uint8_t shown[240];           // $212C: layers on the main screen
     uint16_t map1[240];           // where the first layer's tile map was, in words
     uint16_t h1[240], v1[240], h2[240], v2[240];      // scroll of the first two layers
     uint8_t bright[240], how[240], math[240], fixed[240][3];      // light, $2130, $2131, fixed colour

@@ -8,6 +8,7 @@ static void WaymarkLines (void)
 	for (uint32 y = GFX.StartY; y <= GFX.EndY && y < 240; y++)
 	{
 		waymark.mode[y] = PPU.ForcedBlanking ? 0xFF : PPU.BGMode;
+		waymark.shown[y] = Memory.FillRAM[0x212c];
 		waymark.map1[y] = PPU.BG[0].SCBase;
 		waymark.h1[y] = LineData[y].BG[0].HOffset; waymark.v1[y] = LineData[y].BG[0].VOffset - 1;
 		waymark.h2[y] = LineData[y].BG[1].HOffset; waymark.v2[y] = LineData[y].BG[1].VOffset - 1;

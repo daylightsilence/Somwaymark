@@ -105,8 +105,8 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
 
     /** Turns the camera of the 3D mod, in degrees. */
     void turn(float x, float y) {
-        yaw = Math.max(-60, Math.min(60, yaw + x));
-        pitch = Math.max(25, Math.min(80, pitch + y));
+        yaw = Math.max(-40, Math.min(40, yaw + x));
+        pitch = Math.max(32, Math.min(70, pitch + y));
     }
 
     private int shader(int type, String asset) {
