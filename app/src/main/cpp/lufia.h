@@ -1,15 +1,19 @@
 #pragma once
 #include <mutex>
 #include "route.h"
+#include "stage.h"
 
 // Lufia II: Rise of the Sinistrals (USA).
-class Lufia : public RouteGame {
+class Lufia : public RouteGame, public StageGame {
 public:
     ~Lufia() override { stop(); }
     bool init(const uint8_t* rom, size_t size) override;
     const char* name() const override { return "Lufia II"; }
     const char* gaugeName() const override { return "IP gauge always full"; }
     const char* secondName() const override { return "No random battles on the world map"; }
+    StageGame* stage() override { return this; }
+    void stageNow(const uint8_t* ram, int place, StageNow& now) override;
+    bool stageMap(const uint8_t* ram, const StageNow& now, StageInput& in) override;
     const char* expNote() const override { return "Level ups arrive after your next won battle."; }
     bool addGold(uint8_t* wram, int amount) override;
     bool addExp(uint8_t* wram, int amount) override;
@@ -53,6 +57,7 @@ private:
     std::vector<uint8_t> rom_;
     mutable std::vector<Run> runs_;                // only touched on the search thread
     mutable uint32_t runsOf_ = 0;
+    int originX_ = 0, originY_ = 0, originOf_ = -1;      // the part of a large map that is shown in 3D
     bool inFight_ = false;
     int lastExp_ = 0;
 };

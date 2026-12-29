@@ -129,7 +129,7 @@ void Host::run(uint32_t buttons) {
     p_retro_run();
     if (uint8_t* r = supported_ ? wram() : nullptr) {
         game_->frame(r);
-        if (game_->stage()) Stage::get().frame(r, p_view ? p_view() : nullptr, picture.empty() ? nullptr : picture.data(), width, height, game_->marks());
+        if (StageGame* s = game_->stage()) Stage::get().frame(*s, r, p_view ? p_view() : nullptr, picture.empty() ? nullptr : picture.data(), width, height, game_->marks());
         if (!picture.empty()) game_->draw(picture.data(), width, height, width);
     }
 }

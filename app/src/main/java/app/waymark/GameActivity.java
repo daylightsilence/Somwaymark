@@ -479,7 +479,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         head(l, "Mods");
         if (canDeep) {
             Ui.add(l, Ui.toggle(this, "3D world (test version)", prefs.getBoolean("stage", false), v -> { put("stage", v); refreshMenu(); }), 8);
-            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. The world map, menus and places with a moving background stay in 2D.");
+            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. The world map, menus and places with a moving background stay in 2D" + ("Lufia II".equals(Native.gameName()) ? ", and so do battles." : "."));
             if (prefs.getBoolean("stage", false)) {
                 Ui.add(l, Ui.toggle(this, "Soft distance, glow and warm light", prefs.getBoolean("stageBlur", true), v -> put("stageBlur", v)), 4);
                 boolean lock = prefs.getBoolean("stageLock", true);

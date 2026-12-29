@@ -152,6 +152,7 @@ void RouteGame::frame(uint8_t* r) {
                 if (!res.story.found) t += " (no route known from here)";
                 else if (!res.story.hint.empty()) t += " (" + res.story.hint + ")";
                 else if (res.story.here && !res.story.exact) t += " (somewhere on this map)";
+                else if (res.story.here && res.story.mark.id >= 0) t += " (speak to the one in the yellow circle)";
             }
         }
         if (settings.side && res.side.found) t += (t.empty() ? "Side: " : "\nSide: ") + res.sideTitle;

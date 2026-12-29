@@ -6,6 +6,7 @@
 #include <vector>
 
 struct StageMark;
+class StageGame;
 
 struct Settings {
     bool fullGauge = false, second = false;
@@ -26,7 +27,7 @@ public:
     virtual bool hasExp() const { return true; }
     virtual void frame(uint8_t* wram) = 0;
     virtual void draw(uint16_t* fb, int w, int h, int pitchPixels) = 0;
-    virtual bool stage() const { return false; }              // the 3D mod knows this game
+    virtual StageGame* stage() { return nullptr; }            // for the 3D mod; none: it does not know this game
     virtual std::vector<StageMark> marks() const;             // the same markers for the 3D scene
     virtual void reset() = 0;                                 // after loading a state
     virtual bool addGold(uint8_t* wram, int amount) = 0;

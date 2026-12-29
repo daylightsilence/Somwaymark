@@ -52,6 +52,31 @@ bool compare(int a, int c, int how) {
         case 4: return a >= c; case 5: return a <= c; case 6: return (a & c) != 0; default: return (a | c) != 0;
     }
 }
+// Does this command give the variable a value that passes the test? Unknown values count as yes.
+template <class Need, class Now> bool writes(const uint8_t* c, const Need& n, Now now) {
+    auto passes = [&](int v) { return compare(v & 255, n.value, n.how) == n.want; };
+    auto local = [&](int a) { return 0x200 + a * 2 == n.at; };
+    const int far = c[1] & 0x80 ? 0x100 : 0;
+    switch (c[0]) {
+        case 0x4F: return local(c[2]) && passes(c[1]);
+        case 0x50: return local(c[3]) && passes(c[1]);
+        case 0x56: return (c[2] | c[3] << 8) == n.at && passes(c[1]);
+        case 0x4A: return (c[1] | c[2] << 8 | c[3] << 16) == 0x7F0000 + n.at && passes(c[4]);
+        case 0x75: case 0x76: return local(c[1]) && passes(1);
+        case 0x77: return local(c[1]) && passes(0);
+        case 0x71: case 0x72: return local(c[1]) && passes(now(n.at) + 1);
+        case 0x73: return local(c[1]) && passes(now(n.at) - 1);
+        case 0x5B: return local(c[2]) && passes(now(n.at) + c[1]);
+        case 0x5F: return local(c[2]) && passes(now(n.at) - c[1]);
+        case 0x63: return local(c[2]) && passes(now(n.at) | 1 << (c[1] & 7));
+        case 0x64: return local(c[2]) && passes(now(n.at) & ~(1 << (c[1] & 7)));
+        case 0x65: return c[2] + far == n.at && passes(now(n.at) | 1 << (c[1] & 7));
+        case 0x66: return c[2] + far == n.at && passes(now(n.at) & ~(1 << (c[1] & 7)));
+        case 0x51: case 0x52: case 0x5D: case 0x5E: case 0x61: return local(c[2]);
+        case 0x58: case 0x59: return (c[2] | c[3] << 8) == n.at;
+        default: return false;
+    }
+}
 bool heroLoader(int op) { return op == 0x57 || op == 0x5C || op == 0x62 || op == 0x68 || op == 0x6A || op == 0x6C || op == 0x6D || op == 0x80; }
 }  // namespace
 
@@ -187,10 +212,12 @@ void Chrono::begin() {
 // ---- scripts ----------------------------------------------------------------------------------
 
 // Follows one function through its tests and the functions it calls. loose: flags may still change.
-void Chrono::walk(const Scene& s, int object, int number, const uint8_t* r, int story, bool loose, std::vector<Hit>& out) const {
+void Chrono::walk(const Scene& s, int object, int number, const uint8_t* r, int story, bool loose, std::vector<Hit>& out, bool here, const Need* watch) const {
     const auto& c = s.code;
     std::vector<bool> seen(c.size());
-    std::vector<Path> todo{{function(s, object, number), story, 0, 255, 0, 255, number == 0}};
+    std::vector<Path> todo{{function(s, object, number), story, 0, 255, 0, 255, number == 0, {}}};
+    const int LOCAL = 0x200;                        // variables of the place, two bytes each; empty when one arrives
+    auto current = [&](int a) { return a < LOCAL || here ? int(r[F + size_t(a)]) : 0; };
     auto go = [&](Path p, size_t at) { p.at = at; if (p.x0 <= p.x1 && p.y0 <= p.y1) todo.push_back(p); };
     while (!todo.empty()) {
         Path p = todo.back();
@@ -203,6 +230,8 @@ void Chrono::walk(const Scene& s, int object, int number, const uint8_t* r, int 
             auto a = [&](size_t i) { return int(c[at + i]); };
             const size_t next = at + size_t(n), jump = next - 1 + size_t(c[next - 1]);
             int test = -1;                          // 1 true, 0 false, 2 not known, -1 no test
+            Need need{-1, 0, 0, true};
+            if (watch && writes(&c[at], *watch, current)) out.push_back({false, 0, 0, 0, p, true});
             if (op == 0x00) {
                 if (!p.idle) break;                 // the first end of function 0 only starts its idle loop
                 p.idle = false;
@@ -217,6 +246,7 @@ void Chrono::walk(const Scene& s, int object, int number, const uint8_t* r, int 
                 case 0x16: {
                     int flag = a(1) + (a(3) & 0x80 ? 0x100 : 0);
                     test = loose ? 2 : compare(flag ? r[F + size_t(flag)] : p.story, a(2), a(3));
+                    if (flag) need = {flag, a(2), a(3) & 7, true};
                     break;
                 }
                 case 0x12:
@@ -240,6 +270,7 @@ void Chrono::walk(const Scene& s, int object, int number, const uint8_t* r, int 
                         continue;
                     }
                     test = 2;
+                    need = {LOCAL + a(1) * 2, a(2), a(3) & 7, true};
                     break;
                 case 0xC9: {
                     bool has = false;
@@ -263,7 +294,17 @@ void Chrono::walk(const Scene& s, int object, int number, const uint8_t* r, int 
                 default: break;
             }
             if (test == 0) { p.at = jump; continue; }
-            if (test == 2) go(p, jump);
+            if (test == 2) {
+                // The way that is open now needs nothing; for the other one somebody has to change the variable.
+                Path other = p;
+                if (need.at >= 0) {
+                    const bool now = compare(current(need.at), need.value, need.how);
+                    Path& closed = now ? other : p;
+                    need.want = !now;
+                    if (closed.needs.size() < 6) closed.needs.push_back(need);
+                }
+                go(other, jump);
+            }
             p.at = next;
         }
     }
@@ -305,26 +346,72 @@ Spot Chrono::source(const Scene& s, int map, int object, int number, const Hit& 
     return at;
 }
 
+// Whom to speak to, or where to stand, so that a variable changes. Somebody else may have to be asked before that.
+std::vector<Spot> Chrono::setters(const Need& n, int map, const Snapshot& s, int depth) const {
+    std::vector<Spot> found;
+    const uint8_t* r = s.ram.data();
+    const bool local = n.at >= 0x200;               // only this place has it
+    for (int pass = 0; pass < (local || depth > 1 ? 2 : 4) && found.empty(); pass++) {
+        if (pass > 1 && ++sweeps_ > 8) break;
+        const bool away = pass > 1, loose = pass & 1;        // first with the flags as they are, then as they may become
+        for (int m = away ? 0 : map; m < (away ? WORLD : map + 1); m++) {
+            const Scene& c = scenes_[size_t(m)];
+            const bool here = m == place(r) && onField(r);
+            for (int o = 0; o < c.objects; o++) for (int f = 0; f < 3; f++) {
+                if (f && (c.party[size_t(o)] || function(c, o, f) == function(c, o, 0))) continue;
+                std::vector<Hit> hits;
+                walk(c, o, f, r, r[F], loose, hits, here, &n);
+                for (auto& h : hits) if (h.sets) {
+                    Spot at = source(c, m, o, f, h, s);
+                    // Not ready to do it yet: somebody else comes first.
+                    std::vector<Spot> before;
+                    if (loose && depth < 3) for (auto& next : h.when.needs) if (next.at != n.at && !(before = setters(next, m, s, depth + 1)).empty()) break;
+                    if (!before.empty()) found.insert(found.end(), before.begin(), before.end());
+                    else if (at.known) found.push_back(at);
+                    else if (!loose && depth < 3) for (auto& next : h.when.needs) {
+                        if (next.at == n.at) continue;
+                        auto more = setters(next, m, s, depth + 1);
+                        found.insert(found.end(), more.begin(), more.end());
+                        if (!more.empty()) break;
+                    }
+                    if (found.size() > 12) return found;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 std::vector<Spot> Chrono::goals(int step, const Snapshot& s) const {
     std::vector<Spot> v;
     if (step >= STEPS) return v;
     const uint8_t* r = s.ram.data();
+    sweeps_ = 0;
     int now = r[F];
     const int until = STORY[step].value, before = step ? STORY[step - 1].value : 0;
     if (now >= until || now < before) now = before;          // the player chose another step
     for (int loose = 0; loose < 2 && v.empty(); loose++) {
+        struct Goal { Spot at; int map; std::vector<Need> needs; };
+        std::vector<Goal> all;
         int best = until + 1;
         for (int m = 0; m < WORLD; m++) {
             const Scene& c = scenes_[size_t(m)];
+            const bool here = m == place(r) && onField(r);
             for (int o = 0; o < c.objects; o++) for (int f = 0; f < 3; f++) {
                 if (f && (c.party[size_t(o)] || function(c, o, f) == function(c, o, 0))) continue;
                 std::vector<Hit> hits;
-                walk(c, o, f, r, now, loose != 0, hits);
+                walk(c, o, f, r, now, loose != 0, hits, here);
                 for (auto& h : hits) if (!h.go && h.value > now && h.value <= best && h.value <= until) {
-                    if (h.value < best) { best = h.value; v.clear(); }
-                    v.push_back(source(c, m, o, f, h, s));
+                    if (h.value < best) { best = h.value; all.clear(); }
+                    all.push_back({source(c, m, o, f, h, s), m, h.when.needs});
                 }
             }
+        }
+        // Often a script in the background moves the story on, once somebody has been spoken to: then it is that person.
+        for (auto& g : all) {
+            std::vector<Spot> who;
+            if (!g.at.known) for (auto& n : g.needs) { who = setters(n, g.map, s, 0); if (!who.empty()) break; }
+            if (who.empty()) v.push_back(g.at); else v.insert(v.end(), who.begin(), who.end());
         }
     }
     return v;
@@ -564,4 +651,69 @@ std::string Chrono::debugExtra(const uint8_t* r) const {
     std::string s = t;
     for (size_t i = 0; i < 0x200; i++) { std::snprintf(t, sizeof t, "%02X", r[F + i]); s += t; }
     return s;
+}
+
+// ---- for the 3D mod -----------------------------------------------------------------------------
+// Two grids of 64 rows, 256 bytes each, from $7E:3000 (pictures and walls) and $7E:7000 (levels); from $7E:B000 on
+// four tile words for each of 512 pieces of picture.
+
+// Several places share one map, and each has a frame that its camera never leaves; what lies outside belongs to others.
+namespace {
+struct Shown {
+    int x0, x1, y0, y1;
+    Shown(const uint8_t* r, int camX, int camY) : x0(r[0x1D1A]), x1(r[0x1D1B]), y0(r[0x1D1C]), y1(r[0x1D1D]) {
+        if (x1 - x0 < 15 || y1 - y0 < 13) { x0 = y0 = 0; x1 = y1 = 63; }
+        // A scene may move the camera further out, though.
+        if (camX < x0 * 16) x0 = std::max(0, camX / 16);
+        if (camX + 256 > (x1 + 1) * 16) x1 = std::min(63, (camX + 255) / 16);
+        if (camY < y0 * 16) y0 = std::max(0, camY / 16);
+        if (camY + 224 > (y1 + 1) * 16) y1 = std::min(63, (camY + 223) / 16);
+    }
+};
+}  // namespace
+
+void Chrono::stageNow(const uint8_t* r, int known, StageNow& n) {
+    n.place = place(r);
+    n.field = r[0x503] == 0xC0 && n.place < WORLD;
+    if (!n.field && !(r[0x503] == 0xD1 && n.place == known)) { n.why = "not in a place on foot"; return; }
+    if (!n.field) return;                           // a fight uses the memory of the map for other things
+    n.raw.assign(r + 0x3000, r + 0xC000);
+    for (size_t a : {0xBCB, 0xBCD, 0xBCF, 0xBD1}) {
+        const int s = r[a];
+        if (s < 16 || s > 64 || s % 16) { n.why = "map size"; return; }
+        n.raw.push_back(uint8_t(s));
+    }
+    n.camX = float(w16(r, 0x1D0A) * 8 + (r[0x1D87] & 7)); n.camY = float(w16(r, 0x1D0E) * 8 + (r[0x1D89] & 7));
+    const Shown a(r, int(n.camX), int(n.camY));
+    for (int v : {a.x0, a.x1, a.y0, a.y1}) n.raw.push_back(uint8_t(v));
+    n.third = r[0xBCA] & 1;
+    const size_t lead = r[0x197];
+    if (lead < 0x80) { n.lead = true; n.leadX = w16(r, 0x1800 + lead) / 16.f; n.leadY = w16(r, 0x1880 + lead) / 16.f; }
+    auto near = [](int v) { v &= 0x1FF; return v >= 256 ? v - 512 : v; };
+    for (size_t s = 0; s < 0x80; s += 2) if (!(r[0x1100 + s] & 0x80) && (r[0xF00 + s] & 0x80))
+        n.actors.push_back({w16(r, 0xD00 + s) & 0x1F8, 16, 1, near(w16(r, 0xA00 + s)), near(w16(r, 0xA80 + s))});
+}
+
+bool Chrono::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
+    const int w1 = r[0xBCB], h1 = r[0xBCD], w2 = r[0xBCF], h2 = r[0xBD1];
+    in.w = std::max(w1, w2); in.h = std::max(h1, h2);
+    if (in.w > 64 || in.h > 64) return false;
+    in.cells.resize(size_t(in.w * in.h));
+    const Shown a(r, int(n.camX), int(n.camY));
+    for (int y = 0; y < in.h; y++) for (int x = 0; x < in.w; x++) {
+        const size_t i = size_t(y * 256 + x);
+        if (x < a.x0 || x > a.x1 || y < a.y0 || y > a.y1) continue;
+        StageCell& c = in.cells[size_t(y * in.w + x)];
+        const int p = r[0x30C0 + i], shape = p >> 2 & 0x1F;
+        c.plane = r[0x7040 + i] & 3;
+        c.wall = shape == 1 || c.plane == 0;
+        c.ramp = c.plane == 3 || shape == 0x16 || shape == 0x17 || shape == 0x1E;
+        if (x < w1 && y < h1) c.a = r[0x3000 + i] | (p & 1) << 8;
+        if (x < w2 && y < h2) c.b = r[0x3040 + i] | (p & 2) << 7;
+        for (size_t q = 0; q < 4; q++) {
+            if (c.a >= 0) c.wa[q] = uint16_t(w16(r, 0xB000 + size_t(c.a) * 8 + q * 2));
+            if (c.b >= 0) c.wb[q] = uint16_t(w16(r, 0xB000 + size_t(c.b) * 8 + q * 2));
+        }
+    }
+    return true;
 }

@@ -1,4 +1,4 @@
-// The 3D mod for Chrono Trigger: reads the map, the walls, the walking levels and the sprites from
+// The 3D mod for Chrono Trigger and Lufia II: reads the map, the walls, the walking levels and the sprites from
 // the console's memory after each frame and turns them into a scene. No drawing happens here.
 #pragma once
 #include <cstdint>
@@ -39,6 +39,31 @@ struct StageFrame {
     bool anyFlat = false;
 };
 
+// ---- what a game has to tell ----
+struct StageCell { int a = -1, b = -1; uint16_t wa[4] = {}, wb[4] = {}; bool wall = true, ramp = false; int plane = 0; };
+    // a, b: number of the piece of picture on the first and second layer, below 1024, and its tile words: upper left,
+    // upper right, lower left, lower right. plane: height of the floor, from 1 on, only as an order.
+struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; };                  // at most 64 x 64
+struct StageActor { int tile, wide, tall, x, y; };       // first sprite tile, size in tiles, middle and foot in the picture
+struct StageNow {
+    const char* why = nullptr;                     // set: no 3D now
+    bool field = false;                            // walking about; not set: a fight on the map as it was
+    int place = -1;
+    std::vector<uint8_t> raw;                      // all that the map is made of, to notice changes
+    float camX = 0, camY = 0;                      // upper left corner of the picture on the map
+    int originX = 0, originY = 0;                  // first cell of the input, for maps larger than 64 x 64
+    bool lead = false;
+    float leadX = 0, leadY = 0;
+    int third = 0;                                 // third layer: 0 text, 1 mist or light, 2 mist with text in front
+    std::vector<StageActor> actors;
+};
+class StageGame {
+public:
+    virtual ~StageGame() = default;
+    virtual void stageNow(const uint8_t* ram, int place, StageNow& now) = 0;         // place: the one that is known, or -1
+    virtual bool stageMap(const uint8_t* ram, const StageNow& now, StageInput& in) = 0;
+};
+
 class Stage {
 public:
     static Stage& get();
@@ -46,22 +71,22 @@ public:
     void reset();                                  // another game or state
     void moved() { camKnown_ = false; }            // went back in time
     // After a frame. picture: 256 x 224 before markers were drawn on it.
-    void frame(const uint8_t* ram, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
+    void frame(StageGame& game, const uint8_t* ram, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
     bool take(StageFrame& out, uint32_t& seen);    // for the drawing thread; false: nothing newer
     const char* why() const { return why_; }
 
-    static std::shared_ptr<StageMap> build(const uint8_t* grid, const uint8_t* chips, const int size[4], const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone);
+    static std::shared_ptr<StageMap> build(const StageInput& input, const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone);
 private:
-    bool compose(const uint8_t* r, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
+    bool compose(StageGame& game, const uint8_t* r, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
     std::mutex m_;
     StageFrame next_, work_;
     const char* why_ = "off";
     uint32_t number_ = 0;
     // The map as the field left it: fights use the same memory for other things.
-    std::vector<uint8_t> grid_, chips_, rawTiles_, rawObjects_, tiles_, objects_;
+    std::vector<uint8_t> raw_, rawTiles_, rawObjects_, tiles_, objects_;
     uint32_t tilesStamp_ = 0, objectsStamp_ = 0;
     std::vector<uint8_t> moving_;                  // tiles whose pixels change by themselves: water, lava
-    int size_[4] = {};
+    int originX_ = 0, originY_ = 0;
     int place_ = -1, sinceChange_ = 0, good_ = 0;
     bool known_ = false, camKnown_ = false;
     float camX_ = 0, camY_ = 0, ground_ = 0;

@@ -2,15 +2,18 @@
 #include <map>
 #include <memory>
 #include "route.h"
+#include "stage.h"
 
 // Chrono Trigger (USA).
-class Chrono : public RouteGame {
+class Chrono : public RouteGame, public StageGame {
 public:
     ~Chrono() override { stop(); }
     bool init(const uint8_t* rom, size_t size) override;
     const char* name() const override { return "Chrono Trigger"; }
     const char* gaugeName() const override { return "Battle gauge always full"; }
-    bool stage() const override { return true; }
+    StageGame* stage() override { return this; }
+    void stageNow(const uint8_t* ram, int place, StageNow& now) override;
+    bool stageMap(const uint8_t* ram, const StageNow& now, StageInput& in) override;
     const char* expNote() const override { return "The experience arrives with your next won battle."; }
     bool addGold(uint8_t* wram, int amount) override;
     bool addExp(uint8_t* wram, int amount) override;
@@ -40,8 +43,9 @@ private:
         std::vector<bool> party;                   // objects that are the heroes
         bool isX[256] = {}, isY[256] = {};         // variables that hold the leader's tile
     };
-    struct Path { size_t at; int story, x0, x1, y0, y1; bool idle; };   // the leader's tile when this runs
-    struct Hit { bool go; int value, x, y; Path when; };                // sets the story, or goes to a place
+    struct Need { int at, value, how; bool want; };        // a variable in bank $7F that has to change before this runs
+    struct Path { size_t at; int story, x0, x1, y0, y1; bool idle; std::vector<Need> needs; };   // the leader's tile when this runs
+    struct Hit { bool go; int value, x, y; Path when; bool sets = false; };     // sets the story, goes to a place, or (sets) does what was looked for
     struct Grid { int w = 0, h = 0; std::vector<uint8_t> wall; };
 
     int b(size_t o) const { return o < rom_.size() ? rom_[o] : 0; }
@@ -49,11 +53,13 @@ private:
     size_t far(size_t o) const { return size_t(w(o) | (b(o + 2) & 0x3F) << 16); }
     static int length(const std::vector<uint8_t>& c, size_t at);
     static size_t function(const Scene& s, int object, int number);
-    void walk(const Scene& s, int object, int number, const uint8_t* ram, int story, bool loose, std::vector<Hit>& out) const;
+    void walk(const Scene& s, int object, int number, const uint8_t* ram, int story, bool loose, std::vector<Hit>& out, bool here = false, const Need* watch = nullptr) const;
+    std::vector<Spot> setters(const Need& n, int map, const Snapshot& s, int depth) const;
     Spot source(const Scene& s, int map, int object, int number, const Hit& h, const Snapshot& snap) const;
     static bool playing(const uint8_t* r);
 
     std::vector<uint8_t> rom_;
+    mutable int sweeps_ = 0;                       // searches through all places so far, for one goal
     bool ready_ = false;                           // the rest is only touched on the search thread
     std::vector<Scene> scenes_;
     std::vector<uint8_t> doors_[8];                // entrances of the world maps

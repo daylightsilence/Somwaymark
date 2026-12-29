@@ -421,3 +421,121 @@ std::string Lufia::debugExtra(const uint8_t* r) const {
     for (int i = 0; i < 32; i++) { std::snprintf(b, sizeof b, "%02X", r[FLAGS + i]); s += b; }
     return s;
 }
+
+// ---- for the 3D mod -----------------------------------------------------------------------------
+// A cell of the map, a word in bank $7F: bits 0-9 the piece of picture, 10 a wall at its upper side, 11 at its left side,
+// 12 and 13 both set: a room that is hidden now, 14-15 the height of the floor.
+
+namespace {
+struct Layers {
+    int w = 0, h = 0, count = 0;
+    size_t main = 0, back = 0, words = 0, kinds = 0;
+    explicit Layers(const uint8_t* r) {
+        const int w0 = w16(r, 0x1D010), h0 = w16(r, 0x1D018), w1 = w16(r, 0x1D012), h1 = w16(r, 0x1D01A);
+        const int c0 = w16(r, 0x1D008), c1 = w16(r, 0x1D00A), t = w16(r, 0x1D03C), k = w16(r, 0x1D03E);
+        if (w1 < 1 || h1 < 1 || w1 > 255 || h1 > 255 || w1 * h1 > 0x4000 || w0 != w1 || h0 != h1) return;
+        if (c0 + w0 * h0 * 2 > 0xC000 || c1 + w1 * h1 * 2 > 0xC000 || t >= k || k > 0xC000 || k - t > 0x2000) return;
+        w = w1; h = h1; count = (k - t) / 8;
+        back = 0x10000 + size_t(c0); main = 0x10000 + size_t(c1); words = 0x10000 + size_t(t); kinds = 0x10000 + size_t(k);
+    }
+    int cell(const uint8_t* r, size_t layer, int x, int y) const { return w16(r, int(layer) + (y * w + x) * 2); }
+};
+}  // namespace
+
+void Lufia::stageNow(const uint8_t* r, int, StageNow& n) {
+    n.place = w16(r, 0x5AC);
+    n.field = onField(r) && playing(r) && n.place >= 2 && n.place <= 241;
+    if (!n.field) { n.why = onWorld(r) ? "the world map stays in 2D" : "not in a place on foot"; return; }
+    const Layers m(r);
+    if (!m.w) { n.why = "map size"; return; }
+    n.camX = float(int16_t(w16(r, 0x1220)) + 8); n.camY = float(int16_t(w16(r, 0x1228)));
+
+    // A part of 64 x 64 cells around the picture. It only moves on when the picture comes near its end.
+    auto part = [&](int& origin, int camera, int seen, int size) {
+        const int last = std::max(0, size - 64);
+        if (originOf_ != n.place || origin > last || (origin > 0 && camera < origin + 12) || (origin < last && camera + seen > origin + 52))
+            origin = std::max(0, std::min(last, (camera + seen / 2 - 32 + 4) / 8 * 8));
+    };
+    part(originX_, int(n.camX) / 16, 16, m.w); part(originY_, int(n.camY) / 16, 14, m.h);
+    originOf_ = n.place;
+    n.originX = originX_; n.originY = originY_;
+
+    n.raw.assign(r + m.main, r + m.main + m.w * m.h * 2);
+    n.raw.insert(n.raw.end(), r + m.back, r + m.back + m.w * m.h * 2);
+    n.raw.insert(n.raw.end(), r + m.words, r + m.words + m.count * 9);
+
+    n.lead = true;
+    n.leadX = r[0x6BA] * 16.f + 8; n.leadY = r[0x6E2] * 16.f + 15;
+    if (w16(r, 0x1D038) > 4 && r[0x1D024] != 0xFF) n.third = r[0x99C] & 1 ? 2 : 1;
+    for (int i = 0; i < 40; i++) {
+        if (r[0x5FA + i] == 0xFF || (r[0x622 + i] & 4)) continue;
+        const int shape = r[0x1E216 + i] & 3, wide = shape & 2 ? 4 : 2, tall = shape & 1 ? 4 : 2;
+        const int px = int16_t(w16(r, 0x1DDAE + i * 2)), py = int16_t(w16(r, 0x1DE3E + i * 2));
+        n.actors.push_back({r[0x1E25E + i] | (r[0x1E2A6 + i] & 1) << 8, wide, tall, px - int(n.camX) + wide * 4, py - int(n.camY) + 16});
+    }
+}
+
+bool Lufia::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
+    const Layers m(r);
+    if (!m.w) return false;
+    auto main = [&](int x, int y) { return m.cell(r, m.main, x, y); };
+    auto kind = [&](int x, int y) { const int c = main(x, y) & 0x3FF; return c < m.count ? int(r[m.kinds + size_t(c)]) : 8; };
+    // The walls are lines between squares, so what nobody can get to is what stands there. Everybody on the map, its exits
+    // and the places that its scripts name are where the search begins.
+    std::vector<uint8_t> open(size_t(m.w * m.h), 0);
+    std::vector<int> todo;
+    auto start = [&](int x, int y) {
+        if (x < 0 || y < 0 || x >= m.w || y >= m.h || open[size_t(y * m.w + x)] || kind(x, y) == 8 || kind(x, y) == 9) return;
+        open[size_t(y * m.w + x)] = 1; todo.push_back(y * m.w + x);
+    };
+    for (int i = 0; i < 40; i++) if (r[0x5FA + i] != 0xFF && !(r[0x622 + i] & 6)) start(r[0x6BA + i], r[0x6E2 + i]);
+    auto rows = [&](size_t offset, int size, bool area) {
+        size_t p = 0xF000 + size_t(w16(r, 0xF000 + int(offset)));
+        for (int i = 0; i < 200 && p + size_t(size) < 0xF800 && r[p] != 0xFF; i++, p += size_t(size)) {
+            if (!area) { start(r[p + 1], r[p + 2]); continue; }
+            for (int y = r[p + 2]; y < std::min(int(r[p + 4]), r[p + 2] + 8); y++) for (int x = r[p + 1]; x < std::min(int(r[p + 3]), r[p + 1] + 8); x++) start(x, y);
+        }
+    };
+    rows(0x06, 9, true);
+    while (!todo.empty()) {
+        const int k = todo.back(); todo.pop_back();
+        const int x = k % m.w, y = k / m.w;
+        if (!(main(x, y) & 0x400)) start(x, y - 1);
+        if (!(main(x, y) & 0x800)) start(x - 1, y);
+        if (y + 1 < m.h && !(main(x, y + 1) & 0x400)) start(x, y + 1);
+        if (x + 1 < m.w && !(main(x + 1, y) & 0x800)) start(x + 1, y);
+    }
+    // Pictures of open doors and changed pieces wait in a corner of the map until they are copied to their place.
+    std::vector<uint8_t> spare(size_t(m.w * m.h), 0);
+    auto spares = [&](size_t offset, int at, int size) {
+        size_t p = 0xF000 + size_t(w16(r, 0xF000 + int(offset)));
+        for (int i = 0; i < 200 && p + 10 < 0xF800 && r[p] != 0xFF; i++, p += 10) {
+            const int x0 = r[p + size_t(at)], y0 = r[p + size_t(at) + 1], x1 = x0 + r[p + size_t(size)], y1 = y0 + r[p + size_t(size) + 1];
+            if (x1 > m.w || y1 > m.h || (x1 - x0) * (y1 - y0) > 400) continue;
+            bool lived = false;                     // next to a floor that somebody can get to: a real place
+            for (int y = std::max(0, y0 - 1); y <= std::min(m.h - 1, y1); y++) for (int x = std::max(0, x0 - 1); x <= std::min(m.w - 1, x1); x++) lived |= open[size_t(y * m.w + x)] != 0;
+            if (!lived) for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) spare[size_t(y * m.w + x)] = 1;
+        }
+    };
+    spares(0x16, 2, 4); spares(0x04, 2, 4); spares(0x04, 6, 8);
+    in.w = std::min(64, m.w - n.originX); in.h = std::min(64, m.h - n.originY);
+    if (in.w < 1 || in.h < 1) return false;
+    in.cells.resize(size_t(in.w * in.h));
+    const int cover = m.cell(r, m.back, 0, 0) & 0x3FF;           // what a hidden room shows
+    auto words = [&](int piece, uint16_t out[4]) {              // in memory: upper left, lower left, upper right, lower right
+        static const int ORDER[4] = {0, 2, 1, 3};
+        if (piece < m.count) for (int q = 0; q < 4; q++) out[q] = uint16_t(w16(r, int(m.words) + piece * 8 + ORDER[q] * 2));
+    };
+    for (int y = 0; y < in.h; y++) for (int x = 0; x < in.w; x++) {
+        const int X = x + n.originX, Y = y + n.originY, a = main(X, Y), b = m.cell(r, m.back, X, Y), what = kind(X, Y), height = a >> 14 & 3;
+        StageCell& c = in.cells[size_t(y * in.w + x)];
+        if (spare[size_t(Y * m.w + X)]) continue;
+        const bool hidden = (a & 0x3000) == 0x3000, hiddenBack = (b & 0x3000) == 0x3000;
+        c.a = hidden ? cover : a & 0x3FF; c.b = hiddenBack ? cover : b & 0x3FF;
+        words(c.a, c.wa); words(c.b, c.wb);
+        c.wall = hidden || !open[size_t(Y * m.w + X)];
+        c.ramp = height == 3 || what == 2 || what == 3;
+        c.plane = height + 1;
+    }
+    return true;
+}

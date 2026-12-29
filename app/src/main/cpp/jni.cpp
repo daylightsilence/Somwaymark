@@ -86,7 +86,7 @@ FN(void, loadPins)(JNIEnv* e, jclass, jstring s) {
 }
 
 // ---- the 3D mod ----
-FN(jboolean, stageKnown)(JNIEnv*, jclass) { return H().supported() && H().game().stage(); }
+FN(jboolean, stageKnown)(JNIEnv*, jclass) { return H().supported() && H().game().stage() != nullptr; }
 FN(void, stage)(JNIEnv*, jclass, jboolean on) { Stage::get().wanted = on; if (!on) Stage::get().reset(); }
 FN(jstring, stageWhy)(JNIEnv* e, jclass) { return e->NewStringUTF(Stage::get().why()); }
 // These two run on the drawing thread.
