@@ -1480,7 +1480,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     {                                              // by day the sun shines, by night there are fireflies
         float light = 0;
         for (int i = 0; i < 128; i++) if (m.uses[i] > 0) { const int c = v->colors[i]; light += m.uses[i] * (float(c & 31) * 0.3f + float(c >> 5 & 31) * 0.55f + float(c >> 10 & 31) * 0.15f) / 31.f; }
-        const float day = std::max(0.f, std::min(1.f, (light - 0.20f) / 0.16f));
+        const float day = std::max(0.f, std::min(1.f, (light - 0.15f) / 0.10f));
         f.sun = m.outside ? day : 0; f.night = m.outside ? 1 - day : 0;
     }
     auto tint = [&](int bit, float add[3], float& half) {

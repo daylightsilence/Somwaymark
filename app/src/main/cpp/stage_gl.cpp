@@ -172,7 +172,7 @@ void main() {
 // wherever the camera is.
 const char* V_DUST = R"(uniform mat4 mvp;
 uniform vec4 center, sky;             // focus, size of a map pixel on the screen; sun, time, night
-out vec4 tone;
+out vec4 tone; flat out vec2 leaf;
 float r(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
 void main() {
     float i = float(gl_VertexID), t = sky.y, a = r(i + 1.0), b = r(i + 57.0), c = r(i + 113.0);
@@ -190,16 +190,33 @@ void main() {
     float beat = fly ? pow(0.5 + 0.5 * sin(t * (0.9 + a) + c * 50.0), 3.0) : 0.55 + 0.45 * sin(t * (0.8 + b) + a * 50.0);
     tone = fly ? vec4(0.80, 1.0, 0.35, 0.95 * beat * seen * sky.z) : vec4(1.0, 0.95, 0.72, 0.70 * beat * seen * sky.x);
     gl_Position = mvp * vec4(p, 1.0);
-    gl_PointSize = max(2.0, center.w * (fly ? 5.5 : 3.0 + 2.6 * c));
+    leaf = vec2(0.0);
+    if (!fly && gl_VertexID % 4 == 0) {              // a leaf that tumbles down
+        leaf = vec2(1.0, t * (0.8 + a) + c * 6.0);
+        tone = vec4(mix(vec3(0.95, 0.55, 0.15), vec3(0.62, 0.80, 0.25), step(0.5, r(i + 9.0))), 0.85 * seen * sky.x);
+    }
+    gl_PointSize = max(3.0, center.w * (fly ? 9.0 : leaf.x > 0.0 ? 5.5 : 4.5 + 4.5 * c));
 })";
-const char* F_DUST = R"(in vec4 tone; uniform float bright; out vec4 color;
+const char* F_DUST = R"(in vec4 tone; flat in vec2 leaf; uniform float bright; out vec4 color;
 void main() {
     float d = length(gl_PointCoord * 2.0 - 1.0);
-    float a = tone.a * (exp(-d * d * 5.0) + 0.6 * smoothstep(0.42, 0.25, d)) * step(d, 1.0) * bright;
+    if (leaf.x > 0.0) {
+        vec2 q = gl_PointCoord * 2.0 - 1.0;
+        q = vec2(q.x * cos(leaf.y) + q.y * sin(leaf.y), q.y * cos(leaf.y) - q.x * sin(leaf.y));
+        q.y /= 0.25 + 0.35 * abs(sin(leaf.y * 1.7));
+        if (length(q) > 1.0) discard;
+        color = vec4(tone.rgb * (q.y > 0.0 ? 1.0 : 0.75), tone.a * bright);
+        return;
+    }
+    float a = tone.a * (0.55 * exp(-d * d * 4.0) + smoothstep(0.38, 0.16, d)) * step(d, 1.0) * bright;
     if (a < 0.004) discard;
     color = vec4(tone.rgb, a);
 })";
 const char* F_FINAL = R"(in vec2 uv; uniform sampler2D scene, soft, shine; uniform float glow, flair, wide; out vec4 color;
+float ring(vec2 p, vec2 at, float size) {        // a soft disc with a brighter rim
+    float d = length(p - at) / size;
+    return smoothstep(1.06, 0.90, d) * (0.55 + 0.45 * smoothstep(0.55, 0.98, d));
+}
 void main() {
     vec4 a = texture(scene, uv), b = texture(soft, uv);
     vec3 c = mix(a.rgb, b.rgb, clamp(max(a.a, b.a * 0.8), 0.0, 1.0));
@@ -212,8 +229,21 @@ void main() {
             vec2 p = vec2(uv.x * wide, 1.0 - uv.y);
             float along = dot(p, vec2(0.62, 0.78)), across = dot(p, vec2(0.78, -0.62));
             float beam = cloud(vec2(across * 5.0 + sky.y * 0.05, 1.5)) * 0.6 + cloud(vec2(across * 13.0 - sky.y * 0.04, 8.5)) * 0.4;
-            beam = smoothstep(0.42, 0.85, beam) * smoothstep(1.35, 0.0, along);
-            c += (1.0 - c) * vec3(1.0, 0.90, 0.66) * beam * 0.30 * sky.x * max(max(b.r, b.g), max(b.b, 0.35));
+            beam = smoothstep(0.40, 0.78, beam) * smoothstep(1.75, 0.1, along);
+            c += (1.0 - c) * vec3(1.0, 0.89, 0.62) * beam * sky.x * (0.16 + 0.42 * max(b.r, max(b.g, b.b)));
+            // The sun stands just outside the picture; the lens answers with a glow, a ring and a few spots in line.
+            vec2 sun = vec2(0.10 * wide, -0.04), mid = vec2(0.5 * wide, 0.5), way = mid - sun;
+            float live = 0.85 + 0.15 * sin(sky.y * 0.7) + 0.08 * sin(sky.y * 1.9);
+            float d = length(p - sun);
+            vec3 lens = vec3(1.0, 0.82, 0.50) * (0.50 * exp(-d * d * 9.0) + 0.16 * exp(-d * 2.2));
+            float turn = atan(p.y - sun.y, p.x - sun.x);
+            lens += vec3(1.0, 0.86, 0.58) * 0.24 * exp(-d * 1.5) * pow(0.5 + 0.5 * sin(turn * 13.0 + sky.y * 0.05) * (0.7 + 0.3 * sin(turn * 5.0 - sky.y * 0.03)), 5.0);
+            lens += vec3(0.95, 0.55, 0.30) * 0.170 * ring(p, sun + way * 0.62, 0.050);
+            lens += vec3(0.45, 0.85, 0.55) * 0.150 * ring(p, sun + way * 0.95, 0.028);
+            lens += vec3(0.40, 0.62, 1.00) * 0.160 * ring(p, sun + way * 1.32, 0.085);
+            lens += vec3(1.00, 0.72, 0.42) * 0.140 * ring(p, sun + way * 1.62, 0.040);
+            lens += vec3(0.75, 0.45, 0.95) * 0.110 * ring(p, sun + way * 1.80, 0.120);
+            c += (1.0 - c) * lens * live * sky.x;
         }
         c += (grain(uv * 917.0) - 0.5) / 255.0;
     }
@@ -484,7 +514,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
         glBindVertexArray(vaNone_);
         glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
         glDepthMask(GL_FALSE);
-        glDrawArrays(GL_POINTS, 0, night_ > sun_ ? 34 : 60);
+        glDrawArrays(GL_POINTS, 0, night_ > sun_ ? 40 : 72);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
     }
 }

@@ -483,7 +483,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. The world map, menus and places with a moving background stay in 2D" + ("Lufia II".equals(Native.gameName()) ? ", and so do battles." : "."));
             if (prefs.getBoolean("stage", false)) {
                 Ui.add(l, Ui.toggle(this, "Soft distance, glow and warm light", prefs.getBoolean("stageBlur", true), v -> put("stageBlur", v)), 4);
-                Ui.add(l, Ui.toggle(this, "Sunlight, bloom and particles", prefs.getBoolean("stageFlair", true), v -> put("stageFlair", v)), 4);
+                Ui.add(l, Ui.toggle(this, "Sunlight, lens flare, bloom and particles", prefs.getBoolean("stageFlair", true), v -> put("stageFlair", v)), 4);
                 boolean lock = prefs.getBoolean("stageLock", true);
                 Ui.add(l, Ui.toggle(this, "Lock the camera angle", lock, v -> { screen.turnX = screen.turnY = 0; prefs.edit().putBoolean("stageLock", v).apply(); refreshMenu(); }), 4);
                 note(l, lock ? "The right stick does nothing, so the angle stays as you set it here." : "The right stick turns the camera. Lock it once you like the angle.");
