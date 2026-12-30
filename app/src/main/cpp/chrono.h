@@ -62,6 +62,7 @@ private:
     mutable int sweeps_ = 0;                       // searches through all places so far, for one goal
     bool ready_ = false;                           // the rest is only touched on the search thread
     std::vector<Scene> scenes_;
+    std::vector<std::pair<int, int>> setsStory_;   // each command that moves the story on: value, place
     std::vector<uint8_t> doors_[8];                // entrances of the world maps
     mutable std::map<int, std::shared_ptr<Grid>> grids_;
 

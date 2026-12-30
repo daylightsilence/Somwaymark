@@ -46,10 +46,13 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) n += p[y * 256 + x] != 0;
         fill[t] = uint8_t(n);
     }
+    // Where a layer ends there is nothing, but picture number 0 is often a real one.
+    uint16_t none = 0;
+    for (int t = 1023; t >= 0; t--) if (!fill[t]) { none = uint16_t(t); break; }
     auto out = std::make_shared<StageMap>();
     const int W = std::max(1, std::min(64, input.w)), H = std::max(1, std::min(64, input.h));
     out->w = W; out->h = H;
-    out->words.assign(128 * 128 * 2, 0);
+    out->words.assign(128 * 128 * 2, none);
     out->part.assign(128 * 128, 0);
     out->level.assign(size_t(W * H), 0);
     std::vector<Cell> cells(size_t(W * H));
@@ -73,7 +76,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         c.hollow = c.wall ? from.hollow : 0;
         chipA[n] = from.a; chipB[n] = from.b;
         bool any = false;
-        for (int q = 0; q < 4; q++) { c.a[q] = from.wa[q]; c.b[q] = from.wb[q]; any |= filled(c.a[q]) || filled(c.b[q]); }
+        for (int q = 0; q < 4; q++) { c.a[q] = from.a < 0 ? none : from.wa[q]; c.b[q] = from.b < 0 ? none : from.wb[q]; any |= filled(c.a[q]) || filled(c.b[q]); }
         c.in = any;
         if (chipA[n] >= 0) { used[0][size_t(chipA[n])]++; walked[0][size_t(chipA[n])] += c.walk; }
         if (chipB[n] >= 0) { used[1][size_t(chipB[n])]++; walked[1][size_t(chipB[n])] += c.walk; }
@@ -158,7 +161,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     for (int i = 0; i < 128; i++) bright += i % 16 && (colors[i] & 31) + (colors[i] >> 5 & 31) + (colors[i] >> 10 & 31) >= 42;
     const bool lit = bright >= 5;
     out->dim = input.mixed && !lit;
-    bool indoors = false, natural = false;          // rooms in the dark; or a landscape, most of which one cannot enter
+    bool indoors = false, natural = false, wild = false;          // rooms in the dark; or a landscape, most of which one cannot enter
     std::vector<uint8_t> night(size_t(W * H), 0);   // black all over: the dark around rooms, drawn like a wall
     struct Sheet { std::vector<int> cells; float high; };
     std::vector<Sheet> sheets;
@@ -168,7 +171,8 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         for (int q = 0; q < 4; q++) out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))] = 0;
         c.object = c.over = c.holes = c.low = false; c.ground = c.in;
     };
-    if (input.mixed && lit) {
+    if (input.flat) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) flat(x, y);
+    if (input.mixed && lit && !input.flat) {
         std::vector<int> black(size_t(W * H), 0);
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (at(x, y).in) for (int e = 0; e < 256; e++) {
             const int k = look(x * PX + e % 16, y * PX + e / 16);
@@ -196,6 +200,76 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             int dim = 0, there = 0, shut = 0;
             for (int i = 0; i < W * H; i++) { dim += night[size_t(i)]; there += cells[size_t(i)].in; shut += cells[size_t(i)].in && input.cells[size_t(i / W * input.w + i % W)].closed; }
             indoors = dim * 100 > there * 6; natural = shut * 100 > there * 12;
+            // Green wherever one walks: a landscape as well, even where its rocks are marked like the walls of a house.
+            int green = 0, open = 0;
+            for (int i = 0; i < W * H; i++) if (cells[size_t(i)].walk && cells[size_t(i)].in && !cells[size_t(i)].object) {
+                int r = 0, g = 0, b = 0;
+                for (int e = 0; e < 256; e += 7) { const int k = look(i % W * PX + e % 16, i / W * PX + e / 16), c = k < 0 ? 0 : colors[k]; r += c & 31; g += c >> 5 & 31; b += c >> 10 & 31; }
+                open++; green += (g * 100 > r * 96 && g * 10 > b * 13) || std::min(r, std::min(g, b)) > 37 * 20;      // or snow
+            }
+            wild = !indoors && open > 20 && green * 100 > open * (natural ? 20 : 32);
+            // Its terraces are drawn in one picture with their cliffs; pulled apart they only leave gaps.
+            int paint[8] = {}, all = 0;             // palettes of the ground, which the edges of cliffs share
+            if (wild && !natural) for (auto& c : cells) if (c.walk) for (int q = 0; q < 4; q++) if (filled(c.b[q]) == 64) { paint[c.b[q] >> 10 & 7]++; all++; }
+            if (wild) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                Cell& c = at(x, y);
+                c.plane = 1; c.ramp = false;
+                // Cliffs are part of the second layer, foliage and rocks lie before it on the first.
+                bool still = false, front = false, over = false;
+                for (int q = 0; q < 4; q++) {
+                    uint8_t& p = out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))];
+                    if ((p & 2) && (c.b[q] & 0x2000) && filled(c.b[q]) == 64) { p = uint8_t(p & ~2); c.ground = true; }
+                    if ((p & 1) && (c.a[q] & 0x2000) && filled(c.b[q]) == 64 && paint[c.a[q] >> 10 & 7] * 100 > all * 8 && all > 0) { p = uint8_t(p & ~1); c.ground = true; }
+                    still |= p != 0; front |= (p & 1) != 0; over |= ((p & 1) && (c.a[q] & 0x2000)) || ((p & 2) && (c.b[q] & 0x2000));
+                }
+                if (!still) flat(x, y); else if (front) c.over = over;
+            }
+            natural |= wild;
+        }
+        // A glow from below, evenly bright and never walked on, is a pit: it lies flat, and so do its edges.
+        {
+            std::array<int, 128> glow{};
+            std::vector<int> pit;
+            for (int i = 0; i < W * H; i++) if (cells[size_t(i)].in && cells[size_t(i)].wall) {
+                int low = 99, sum = 0, part[128] = {};
+                for (int e = 0; e < 256; e += 3) { const int k = look(i % W * PX + e % 16, i / W * PX + e / 16), c = k < 0 ? 0 : colors[k], v = (c & 31) + (c >> 5 & 31) + (c >> 10 & 31); low = std::min(low, v); sum += v; if (k >= 0) part[k]++; }
+                if (low < 74) continue;
+                pit.push_back(i);
+                for (int k = 0; k < 128; k++) glow[size_t(k)] += part[k];
+            }
+            if (pit.size() >= 6) {
+                for (int k : pit) flat(k % W, k / W);
+                for (int pass = 0; pass < 2; pass++) {
+                    std::vector<int> more;
+                    for (int i = 0; i < W * H; i++) if (cells[size_t(i)].object && cells[size_t(i)].wall) {
+                        int lit = 0;
+                        for (int e = 0; e < 256; e++) { const int k = look(i % W * PX + e % 16, i / W * PX + e / 16); lit += k >= 0 && glow[size_t(k)] > 0; }
+                        bool beside = false;
+                        for (int d = 0; d < 9; d++) { const int x = i % W + d % 3 - 1, y = i / W + d / 3 - 1; beside |= in(x, y) && at(x, y).wall && at(x, y).in && !at(x, y).object && !night[size_t(y * W + x)]; }
+                        if (beside && lit > 26) more.push_back(i);
+                    }
+                    for (int k : more) flat(k % W, k / W);
+                }
+            }
+        }
+        // The floor goes on below a cut-out, even where nobody can stand.
+        if (indoors) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            Cell& c = at(x, y);
+            if (!c.object || !c.wall) continue;
+            auto toneAt = [&](const Cell& o) { std::array<int, 3> t{0, 0, 0}; for (int q = 0; q < 4; q++) { const uint32_t k = tone[o.b[q] & 0x1FFF]; t[0] += int(k >> 16 & 255); t[1] += int(k >> 8 & 255); t[2] += int(k & 255); } return t; };
+            bool floor = false;
+            for (int d = 0; d < 3 && !floor; d++) {
+                const int i = x + (d == 0) - (d == 1), j = y + (d == 2);
+                if (!in(i, j) || !at(i, j).walk || !at(i, j).in || at(i, j).b[0] >> 10 != c.b[0] >> 10) continue;
+                const auto a = toneAt(at(i, j)), b = toneAt(c);
+                floor = std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]) < 160;
+            }
+            if (floor) for (int q = 0; q < 4; q++) {
+                uint8_t& p = out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))];
+                int cover = 0;
+                for (int k = 0; k < 4; k++) cover += filled(c.a[k]);
+                if (cover > 0 && cover < 250 && (p & 2) && filled(c.b[q]) == 64 && !(c.b[q] & 0x2000)) { p = uint8_t(p & ~2); if (filled(c.a[q])) p |= 1; c.ground = true; c.holes = true; }
+            }
         }
         auto dark = [&](int x, int y) { return !in(x, y) || night[size_t(y * W + x)] || black[size_t(y * W + x)] >= 235 || !at(x, y).in; };
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (indoors && night[size_t(y * W + x)]) flat(x, y);
@@ -247,7 +321,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             for (int q = 0; q < 4; q++) if (std::max(filled(c.a[q]), filled(c.b[q])) < 64) return false;
             return true;
         };
-        for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && rock(i) && input.cells[size_t(i / W * input.w + i % W)].closed) {
+        for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && rock(i) && (wild || input.cells[size_t(i / W * input.w + i % W)].closed)) {
             const auto all = spread(i, rock);
             int shut = 0, tops = 0, leaves = 0, steps = 0;
             for (int k : all) {
@@ -264,7 +338,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 while (y < H && at(k % W, y).wall) y++;
                 steps += n.walk && !n.ramp && y < H && at(k % W, y).walk && (at(k % W, y).ramp || at(k % W, y).plane < n.plane);
             }
-            if (int(all.size()) >= (natural ? 5 : 8) && shut * 2 > int(all.size()) && leaves * 2 < tops && steps * 4 < tops) for (int k : all) flat(k % W, k / W);
+            if (int(all.size()) >= (natural ? 5 : 8) && (wild || shut * 2 > int(all.size())) && leaves * 2 < tops && steps * 4 < tops) for (int k : all) flat(k % W, k / W);
         }
 
         // Single blocks at its edge belong to it.
@@ -293,6 +367,17 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 for (int y = k / W + 1; in(k % W, y) && at(k % W, y).object && !at(k % W, y).over && n < 6; y++) n++;
                 if (n) tall.push_back(n);
             }
+            // Cliffs can cover people too. Foliage has ragged edges with something else below them, a cliff has not.
+            if (wild) {
+                int torn = 0;
+                for (int k : all) {
+                    const Cell& c = cells[size_t(k)];
+                    bool open = false;
+                    for (int q = 0; q < 4; q++) open |= (c.a[q] & 0x2000 && filled(c.a[q]) % 64) || (c.b[q] & 0x2000 && filled(c.b[q]) % 64);
+                    torn += open;
+                }
+                if (torn * 100 < int(all.size()) * 14) { for (int k : all) flat(k % W, k / W); continue; }
+            }
             // A single tree stands on its trunk; without one, or in a wood, it is seen from above.
             const bool alone = all.size() < 30 || (x1 - x0 < 6 && y1 - y0 < 6);
             int house = 0;                              // cells that go on into something upright, like the eaves of a roof
@@ -318,7 +403,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 const size_t t = size_t((k / W * 2 + q / 2) * 128 + k % W * 2 + (q & 1));
                 uint8_t p = 0;
                 if (c.a[q] & 0x2000) p |= 1;
-                if (c.b[q] & 0x2000) p |= 2;
+                if ((c.b[q] & 0x2000) && !(p && filled(c.b[q]) == 64 && filled(c.a[q]) % 64)) p |= 2;      // open leaves before the full ground
                 out->part[t] = uint8_t(out->part[t] & p);
             }
         }
@@ -683,33 +768,101 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     // ---- beds ----
     // Seen from above, not from the front: posts above and below, straight sides, and a full middle. It becomes a
     // low body: the foot end stands, what is behind it lies on top, and the head end stands at the back.
-    struct Bed { int l, left, right, top, head, foot, bottom; float z; };
+    struct Bed { int l, left, right, top, head, foot, bottom; float z; bool table = false, solid = false; };     // a table has no head end, and legs
     std::vector<Bed> beds;
     std::vector<uint8_t> bedCell(size_t(W * H), 0);
     {
         std::vector<uint8_t> been(1024 * 1024, 0);
-        auto stands = [&](int px, int py, int l) {
-            return color(px, py, l) >= 0;
-        };
-        for (int l = 0; l < 2; l++) for (int cy = 0; cy < H; cy++) for (int cx = 0; cx < W; cx++) {
-            if (!at(cx, cy).object) continue;
+        // Of some beds the middle is on the second layer, between the two sides on the first.
+        std::vector<uint8_t> filling(size_t(W * H), 0);
+        auto blankA = [&](const Cell& c) { for (int q = 0; q < 4; q++) if (filled(c.a[q])) return false; return true; };
+        if (input.mixed) for (int y = 0; y < H; y++) for (int x = 1; x + 1 < W; x++) {
+            const Cell& c = at(x, y);
+            filling[size_t(y * W + x)] = c.object && c.wall && blankA(c) && !blankA(at(x - 1, y)) && !blankA(at(x + 1, y));
+        }
+        // For each pixel once: is there something on the first layer, on the second, does something stand?
+        std::vector<uint8_t> solidAt(1024 * 1024, 0);
+        std::vector<uint8_t> beside(size_t(W * H), 0);      // only near things that stand
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (at(x, y).object) for (int d = 0; d < 9; d++) if (in(x + d % 3 - 1, y + d / 3 - 1)) beside[size_t((y + d / 3 - 1) * W + x + d % 3 - 1)] = 1;
+        for (int ty = 0; ty < H * 2 && !wild; ty++) for (int tx = 0; tx < W * 2; tx++) {
+            const size_t t = size_t(ty * 128 + tx), n = size_t(ty / 2 * W + tx / 2);
+            if (!beside[n]) continue;
+            for (int l = 0; l < 2; l++) {
+                const int word = out->words[t * 2 + size_t(l)], k = word & 0x3FF;
+                if (!fill[k]) continue;
+                const uint8_t* from = tiles + (k >> 5) * 8 * 256 + (k & 31) * 8;
+                const uint8_t bits = uint8_t((l ? 2 | (filling[n] ? 1 : 0) : 1) | ((out->part[t] >> l & 1) ? 4 : 0));
+                for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) if (from[(word & 0x8000 ? 7 - j : j) * 256 + (word & 0x4000 ? 7 - i : i)]) {
+                    const size_t p = size_t((ty * 8 + j) * 1024 + tx * 8 + i);
+                    solidAt[p] |= uint8_t((soil[p] >> l & 1) ? bits & 3 : bits);
+                }
+            }
+        }
+        auto stands = [&](int px, int py, int l) { return (solidAt[size_t(py * 1024 + px)] >> l & 1) && !(l == 2 && bedCell[size_t(py / PX * W + px / PX)]); };
+        auto hue = [&](int px, int py, int l) { return l == 0 && filling[size_t(py / PX * W + px / PX)] ? color(px, py, 1) : l < 2 ? color(px, py, l) : look(px, py); };
+        std::vector<int> stack, piece;
+        for (int l = 0; l < (input.mixed ? 3 : 2); l++) for (int cy = 0; cy < H; cy++) for (int cx = 0; cx < W; cx++) {
+            if (wild || !at(cx, cy).object) continue;
             for (int e = 0; e < 256; e += 5) {
                 const int sx = cx * PX + e % 16, sy = cy * PX + e / 16;
                 if ((been[size_t(sy * 1024 + sx)] >> l & 1) || !stands(sx, sy, l)) continue;
-                std::vector<int> todo{sy * 1024 + sx}, all;
-                been[size_t(sy * 1024 + sx)] |= uint8_t(1 << l);
+                std::vector<int>&todo = stack, &all = piece;
+                todo.assign(1, sy * 1024 + sx); all.clear();
                 int x0 = sx, x1 = sx, y0 = sy, y1 = sy;
-                while (!todo.empty()) {
-                    const int p = todo.back(), px = p % 1024, py = p / 1024; todo.pop_back(); all.push_back(p);
-                    x0 = std::min(x0, px); x1 = std::max(x1, px); y0 = std::min(y0, py); y1 = std::max(y1, py);
-                    for (int d = 0; d < 4; d++) {
-                        const int i = px + (d == 0) - (d == 1), j = py + (d == 2) - (d == 3);
-                        if (i < 0 || j < 0 || i >= W * PX || j >= H * PX || (been[size_t(j * 1024 + i)] >> l & 1) || !stands(i, j, l)) continue;
-                        been[size_t(j * 1024 + i)] |= uint8_t(1 << l); todo.push_back(j * 1024 + i);
+                auto open = [&](int px, int py) { return !(been[size_t(py * 1024 + px)] >> l & 1) && stands(px, py, l); };
+                while (!todo.empty()) {             // whole stretches of a row at a time
+                    const int p = todo.back(), py = p / 1024; todo.pop_back();
+                    int a = p % 1024, b = a;
+                    if (!open(a, py)) continue;
+                    while (a > 0 && open(a - 1, py)) a--;
+                    while (b + 1 < W * PX && open(b + 1, py)) b++;
+                    for (int px = a; px <= b; px++) { been[size_t(py * 1024 + px)] |= uint8_t(1 << l); all.push_back(py * 1024 + px); }
+                    x0 = std::min(x0, a); x1 = std::max(x1, b); y0 = std::min(y0, py); y1 = std::max(y1, py);
+                    for (int step = -1; step <= 1; step += 2) {
+                        const int to = py + step;
+                        if (to < 0 || to >= H * PX) continue;
+                        const bool seam = l == 2 && to / PX != py / PX;
+                        for (int px = a, last = 0; px <= b; px++) {
+                            // What one can walk behind does not hang on the wall.
+                            const bool on = open(px, to) && !(seam && at(px / PX, std::min(to, py) / PX).wall && at(px / PX, std::max(to, py) / PX).walk);
+                            if (on && !last) todo.push_back(to * 1024 + px);
+                            last = on;
+                        }
                     }
                 }
+                if (x1 - x0 < 19 || y1 - y0 < 27 || all.size() < 400 || all.size() > 24000) continue;      // too small, or the walls of whole rooms
+                bool cut = false;
+                for (int trial = 0; trial < (input.mixed ? 2 : 1); trial++) {     // as it is; then without what touches it
+                if (trial) {
+                    // A chair may touch it: the body lies between the edges that most rows share.
+                    std::vector<std::vector<std::pair<int, int>>> rows(size_t(y1 - y0 + 1));     // stretches of each row
+                    std::sort(all.begin(), all.end());
+                    for (int p : all) { auto& r = rows[size_t(p / 1024 - y0)]; if (!r.empty() && r.back().second == p % 1024 - 1) r.back().second++; else r.push_back({p % 1024, p % 1024}); }
+                    std::vector<int> left(1025, 0), right(1025, 0);
+                    for (auto& r : rows) for (auto& t : r) if (t.second - t.first >= 19) { left[size_t(t.first)]++; right[size_t(t.second)]++; }
+                    const int l0 = int(std::max_element(left.begin(), left.end()) - left.begin()), r0 = int(std::max_element(right.begin(), right.end()) - right.begin());
+                    if (r0 - l0 < 19) continue;
+                    auto count = [&](int j) { int n = 0; for (auto& t : rows[size_t(j)]) n += std::max(0, std::min(t.second, r0) - std::max(t.first, l0) + 1); return n; };
+                    int from = -1, to = -1;
+                    for (int j = 0, s0 = 0; j <= int(rows.size()); j++) {
+                        if (j < int(rows.size()) && count(j) * 100 >= (r0 - l0 + 1) * 93) continue;
+                        if (j - s0 > to - from + 1 || from < 0) { from = s0; to = j - 1; }
+                        s0 = j + 1;
+                    }
+                    if (to - from < 15) continue;
+                    auto both = [&](int j) {        // its posts, its legs, or a rounded corner
+                        bool a = false, b = false;
+                        for (auto& t : rows[size_t(j)]) { a |= t.first <= l0 + 8 && t.second >= l0; b |= t.second >= r0 - 8 && t.first <= r0; }
+                        return (a && b) || count(j) * 2 > r0 - l0;
+                    };
+                    for (int k = 0; k < 24 && from > 0 && both(from - 1); k++) from--;
+                    for (int k = 0; k < 24 && to + 1 < int(rows.size()) && both(to + 1); k++) to++;
+                    cut = x0 != l0 || x1 != r0 || from > 0 || to + 1 < int(rows.size());
+                    x0 = l0; x1 = r0; y1 = y0 + to; y0 += from;
+                    if (cut) all.erase(std::remove_if(all.begin(), all.end(), [&](int p) { return p % 1024 < x0 || p % 1024 > x1 || p / 1024 < y0 || p / 1024 > y1; }), all.end());
+                }
                 const int w = x1 - x0 + 1, h = y1 - y0 + 1;
-                if (w < 20 || w > 72 || h < 40 || h > 92 || h * 10 < w * 11) continue;
+                if (w < 20 || w > 130 || h < 28 || h > 100) continue;
                 std::vector<int> n(size_t(h), 0), a(size_t(h), 9999), b(size_t(h), -1);
                 for (int p : all) { const size_t j = size_t(p / 1024 - y0); n[j]++; a[j] = std::min(a[j], p % 1024); b[j] = std::max(b[j], p % 1024); }
                 int straight = 0, of = 0;
@@ -717,13 +870,36 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 int upper = 0, lower = 0;
                 for (int j = 0; j < 3; j++) { upper += n[size_t(j)]; lower += n[size_t(h - 1 - j)]; }
                 auto post = [&](int px, int from, int step) { for (int j = 0; j < 4; j++) if (stands(px, from + j * step, l)) return true; return false; };
-                if (straight * 10 < of * 9 || upper * 4 > w * 9 || lower * 4 > w * 9) continue;
-                if (!post(x0 + 3, y0, 1) || !post(x1 - 3, y0, 1) || !post(x0 + 3, y1, -1) || !post(x1 - 3, y1, -1)) continue;       // four posts
+                if (straight * 10 < of * 9) continue;
+                // White sheets between straight sides: a bed, even when its foot end is one solid board.
+                int white = 0, seen = 0;
+                for (int j = h * 35 / 100; j < h * 65 / 100; j++) for (int px = x0 + w / 4; px < x1 - w / 4; px++) {
+                    const int k = hue(px, y0 + j, l), c = k < 0 ? 0 : colors[k];
+                    seen++; white += (c & 31) >= 20 && (c >> 5 & 31) >= 18 && (c >> 10 & 31) >= 14;
+                }
+                const bool sheets = input.mixed && l < 2 && w <= 48 && h >= 44 && h <= 80 && white * 10 >= seen * 9;
+                int last = h - 1;                   // of the rows as wide as the whole thing
+                while (last > 0 && n[size_t(last)] * 100 < w * 92) last--;
+                // A top seen from above, and below it nothing but legs.
+                int full = 0;
+                for (int j = h / 5; j <= last; j++) full += n[size_t(j)] * 100 >= w * 92;
+                int behind = 0, across = 0;             // a cupboard has the wall behind it
+                for (int i = x0 / PX; i <= x1 / PX; i++) { int j = y0 / PX - 1; if (y0 % PX > 9) j++; across++; behind += in(i, j) && at(i, j).walk && !night[size_t(j * W + i)]; }
+                int sides = 0, beside = 0;
+                for (int j = y0 / PX; j <= y1 / PX; j++) for (int d = 0; d < 2; d++) { const int i = d ? (x1 + 1) / PX + ((x1 + 1) % PX > 8) : (x0 + PX - 1) / PX - 1 - ((x0 % PX) && x0 % PX < 8); beside++; sides += in(i, j) && at(i, j).walk && !night[size_t(j * W + i)]; }
+                int solid = 0;
+                for (int j = 4; j < h; j++) solid += n[size_t(j)] * 100 >= w * 95;
+                // Anything solid that stands free in a room is low furniture: one sees its top.
+                const bool block = input.mixed && indoors && l == 2 && w >= 40 && h >= 40 && behind == across && sides * 3 >= beside * 2 && solid >= h - 5;
+                const int feet = n[size_t(h - 2)];
+                const bool table = block || (input.mixed && lower * 4 <= w * 9 && (behind * 2 > across || (l == 2 && feet * 100 <= w * 22)) && w >= 28 && last >= 20 && h - 1 - last >= 4 && h - 1 - last <= 20 && full * 10 >= (last - h / 5 + 1) * 9 && n[size_t(h - 2)] * 100 < w * 45 && b[size_t(h - 2)] - a[size_t(h - 2)] > w * 7 / 10);
+                if (!table && !sheets && (w > 72 || h < 40 || h > 92 || h * 10 < w * 11 || upper * 4 > w * 9 || lower * 4 > w * 9)) continue;
+                if (!table && !sheets && (!post(x0 + 3, y0, 1) || !post(x1 - 3, y0, 1) || !post(x0 + 3, y1, -1) || !post(x1 - 3, y1, -1))) continue;       // four posts
                 // The two ends stop where the picture changes most from one row to the next.
                 auto change = [&](int py) {
                     int sum = 0;
                     for (int px = x0 + 3; px <= x1 - 3; px++) {
-                        const int p = color(px, py - 1, l), q = color(px, py, l);
+                        const int p = hue(px, py - 1, l), q = hue(px, py, l);
                         if (p < 0 || q < 0) continue;
                         const int c = colors[p], k = colors[q];
                         sum += std::abs((c & 31) - (k & 31)) + std::abs((c >> 5 & 31) - (k >> 5 & 31)) + std::abs((c >> 10 & 31) - (k >> 10 & 31));
@@ -735,9 +911,21 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 for (int j = y1 - 9; j >= y1 - std::min(18, h / 3); j--) if (change(j) > best) { best = change(j); bed.foot = j; }
                 best = -1;
                 for (int j = y0 + 9; j <= y0 + std::min(18, h / 3); j++) if (change(j) > best) { best = change(j); bed.head = j; }
+                if (table) { bed.table = true; bed.head = bed.top; bed.foot = block ? y1 + 1 - 14 : std::max(y0 + 12, y0 + last - 4); bed.solid = block; }
+                bool hybrid = false;
+                for (int j = y0 / PX; j <= y1 / PX; j++) for (int i = x0 / PX; i <= x1 / PX; i++) hybrid |= l == 0 && filling[size_t(j * W + i)];
+                if (hybrid) bed.l = 2;
                 beds.push_back(bed);
                 for (int j = y0 / PX; j <= y1 / PX; j++) for (int i = x0 / PX; i <= x1 / PX; i++) {
                     Cell& c = at(i, j);
+                    if (l == 2 || (l == 0 && filling[size_t(j * W + i)])) {
+                        if (!c.object) continue;
+                        // What else is in the same block lies on the floor.
+                        if (cut) for (int e = 0; e < 256; e++) { const int px = i * PX + e % 16, py = j * PX + e / 16; if (px < x0 || px > x1 || py < y0 || py > y1) soil[size_t(py * 1024 + px)] = out->part[size_t((py >> 3) * 128 + (px >> 3))]; }
+                        bedCell[size_t(j * W + i)] = 1; c.object = c.over = c.holes = false; c.ground = true;
+                        continue;
+                    }
+                    if (input.mixed && !table && j * PX >= bed.head - 4) for (int q = 0; q < 4; q++) if (filled(l ? c.b[q] : c.a[q])) out->part[size_t((j * 2 + q / 2) * 128 + i * 2 + (q & 1))] &= uint8_t(1 << l);
                     bool mine = false, other = false;
                     for (int q = 0; q < 4; q++) {
                         const int p = out->part[size_t((j * 2 + q / 2) * 128 + i * 2 + (q & 1))];
@@ -750,6 +938,8 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                     }
                     bedCell[size_t(j * W + i)] = 1;
                     if (!other) { c.object = c.over = c.holes = false; c.ground = true; }
+                }
+                break;
                 }
             }
         }
@@ -1095,11 +1285,20 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             if (hidden) continue;
             // The colours of the corner run back evenly, instead of a second, squeezed front.
             const float E = side < 0 ? X : X + PX, U = side < 0 ? X + 1.5f : X + PX - 1.5f, vt = base - float(r.tall * PX);
+            if (natural || roof > 5) {              // a long one shows what is on it, row by row
+                float ya = yb;
+                for (int i = 0; i < roof * 4; i++) {
+                    const float v0 = float((r.foot - r.tall + 1) * PX) - float(i) * 4 - 2, yc = yb + (y - yb) * float(i + 1) / float(roof * 4), za = front + (z - front) * float(i) / float(roof * 4), zc = front + (z - front) * float(i + 1) / float(roof * 4);
+                    quad({E, ya, za, U, v0, 0.62f, STAGE_OBJECT}, {E, yc, zc, U, v0, 0.62f, STAGE_OBJECT}, {E, yc, r.z, U, v0, 0.42f, STAGE_OBJECT}, {E, ya, r.z, U, v0, 0.42f, STAGE_OBJECT});
+                    ya = yc;
+                }
+                continue;
+            }
             quad({E, yb, front, U, vt, 0.70f, STAGE_OBJECT}, {E, y, z, U, vt, 0.54f, STAGE_OBJECT},
                  {E, y, r.z, U, base, 0.46f, STAGE_OBJECT}, {E, yb, r.z, U, base, 0.60f, STAGE_OBJECT});
         }
     }
-    auto bedPixel = [&](const Bed& b, int px, int py) { return px >= b.left && px < b.right && py >= b.top && py < b.bottom && color(px, py, b.l) >= 0 && (out->part[size_t((py >> 3) * 128 + (px >> 3))] >> b.l & 1); };
+    auto bedPixel = [&](const Bed& b, int px, int py) { return px >= b.left && px < b.right && py >= b.top && py < b.bottom && (b.l < 2 ? color(px, py, b.l) >= 0 && (out->part[size_t((py >> 3) * 128 + (px >> 3))] >> b.l & 1) : pixel(px, py)); };
     for (auto& b : beds) {
         const float L = float(b.left), R = float(b.right), high = float(b.bottom - b.foot), yb = float(b.bottom) + b.z, top = b.z + high, yh = float(b.head) + top;
         for (int y = b.top / PX; y <= (b.bottom - 1) / PX; y++) for (int x = b.left / PX; x <= (b.right - 1) / PX; x++) if (bedCell[size_t(y * W + x)]) {
@@ -1111,7 +1310,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         quad({L, yh, top, L, D, 1, STAGE_OBJECT}, {R, yh, top, R, D, 1, STAGE_OBJECT}, {R, yb - 4, top, R, F - 4, 1, STAGE_OBJECT}, {L, yb - 4, top, L, F - 4, 1, STAGE_OBJECT});
         quad({L, yh, top + D - T, L, T, 1, STAGE_OBJECT}, {R, yh, top + D - T, R, T, 1, STAGE_OBJECT}, {R, yh, top, R, D, 1, STAGE_OBJECT}, {L, yh, top, L, D, 1, STAGE_OBJECT});
         for (int side = 0; side < 2; side++) {
-            const float E = side ? R : L, U = side ? R - 1.5f : L + 1.5f, low = b.z + std::min(4.f, high / 3);
+            const float E = side ? R : L, U = side ? R - 1.5f : L + 1.5f, low = b.table && !b.solid ? top - 5 : b.z + std::min(4.f, high / 3);
             quad({E, yh, top, U, D, 0.72f, STAGE_OBJECT}, {E, yb - 3, top, U, F, 0.72f, STAGE_OBJECT}, {E, yb - 3, low, U, F, 0.5f, STAGE_OBJECT}, {E, yh, low, U, D, 0.5f, STAGE_OBJECT});
         }
         // Both ends are boards with some thickness, which follows their outline.
@@ -1174,7 +1373,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 full += k == 64; some += k > 0;
             }
             const bool common = (chipA[n] >= 0 && used[0][size_t(chipA[n])] > 2 && filled(c.a[0]) == 64) || (chipB[n] >= 0 && used[1][size_t(chipB[n])] > 2);
-            floor[n] = full == 4 && c.walk && !c.object && !c.ramp && common;
+            floor[n] = full == 4 && c.walk && !c.object && !c.ramp && common && !bedCell[n];
             hole[n] = full < 4 && (c.object || bedCell[n] || sheetOf[n] >= 0 || some > 0 || !c.in);
         }
         std::vector<StageVertex> under;

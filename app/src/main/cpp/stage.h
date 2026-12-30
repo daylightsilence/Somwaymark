@@ -50,7 +50,7 @@ struct StageCell { int a = -1, b = -1; uint16_t wa[4] = {}, wb[4] = {}; bool wal
     // upper right, lower left, lower right. plane: height of the floor, from 1 on, only as an order.
     // hollow: 1 closed, but without a wall around it, so perhaps water; 2 a hole or water, things fall into it.
     // closed: no part of the world one can be in, such as rock, water, or the inside of a wood.
-struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; bool mixed = false; };     // at most 64 x 64; mixed: blocks hold ground and things in one picture
+struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; bool mixed = false, flat = false; };     // at most 64 x 64; mixed: blocks hold ground and things in one picture; flat: nothing stands
 struct StageActor { int tile, wide, tall, x, y; };       // first sprite tile, size in tiles, middle and foot in the picture
 struct StageNow {
     const char* why = nullptr;                     // set: no 3D now

@@ -173,6 +173,7 @@ void Chrono::begin() {
     if (ready_) return;
     ready_ = true;
     scenes_.resize(WORLD);
+    setsStory_.clear();
     for (int m = 0; m < WORLD; m++) {
         Scene& s = scenes_[size_t(m)];
         int script = w(0x360000 + 14 * size_t(m) + 8);
@@ -197,6 +198,7 @@ void Chrono::begin() {
             for (size_t p = function(s, o, f); p + 3 < s.code.size() && !seen[p]; p += size_t(length(s.code, p))) {
                 seen[p] = true;
                 int op = s.code[p], who = s.code[p + 1];
+                if (op == 0x5A) setsStory_.push_back({who, m});
                 if ((op == 0x22 && who == 0) || (op == 0x21 && who / 2 < s.objects && s.party[size_t(who / 2)])) {
                     s.isX[s.code[p + 2]] = true; s.isY[s.code[p + 3]] = true;
                 }
@@ -412,6 +414,15 @@ std::vector<Spot> Chrono::goals(int step, const Snapshot& s) const {
             std::vector<Spot> who;
             if (!g.at.known) for (auto& n : g.needs) { who = setters(n, g.map, s, 0); if (!who.empty()) break; }
             if (who.empty()) v.push_back(g.at); else v.insert(v.end(), who.begin(), who.end());
+        }
+    }
+    // Behind conditions that cannot be followed from here: at least the place where the story moves on next.
+    if (v.empty()) {
+        int next = 256;
+        for (auto& t : setsStory_) if (t.first > now) next = std::min(next, t.first);
+        for (auto& t : setsStory_) if (t.first == next && std::none_of(v.begin(), v.end(), [&](const Spot& o) { return o.map == t.second; })) {
+            Spot at; at.map = t.second; at.known = false;
+            v.push_back(at);
         }
     }
     return v;
@@ -696,15 +707,17 @@ void Chrono::stageNow(const uint8_t* r, int known, StageNow& n) {
 
 bool Chrono::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
     const int w1 = r[0xBCB], h1 = r[0xBCD], w2 = r[0xBCF], h2 = r[0xBD1];
-    in.w = std::max(w1, w2); in.h = std::max(h1, h2);
-    // The world is where both layers are. A larger one holds other things beyond that.
-    if (std::min(w1, w2) >= 16 && std::min(h1, h2) >= 14) { in.w = std::min(w1, w2); in.h = std::min(h1, h2); }
+    const Shown a(r, int(n.camX), int(n.camY));
+    // A layer smaller than the place repeats, as it does on the console.
+    in.w = std::min(64, std::max({w1, w2, a.x1 < 63 ? a.x1 + 1 : 0})); in.h = std::min(64, std::max({h1, h2, a.y1 < 63 ? a.y1 + 1 : 0}));
     if (in.w > 64 || in.h > 64) return false;
     in.cells.resize(size_t(in.w * in.h));
     in.mixed = true;
-    const Shown a(r, int(n.camX), int(n.camY));
+    // One large thing seen from right above, such as the cockpit of the Epoch: nothing in it stands.
+    for (int p : {0x16F, 0x1D8, 0x1D9, 0x150, 0xA5}) in.flat |= n.place == p;
+    auto cell = [&](int x, int y) { return size_t(y % std::max(h1, h2) * 256 + x % std::max(w1, w2)); };
     for (int y = 0; y < in.h; y++) for (int x = 0; x < in.w; x++) {
-        const size_t i = size_t(y * 256 + x);
+        const size_t i = cell(x, y), ia = size_t(y % h1 * 256 + x % w1), ib = size_t(y % h2 * 256 + x % w2);
         if (x < a.x0 || x > a.x1 || y < a.y0 || y > a.y1) continue;
         StageCell& c = in.cells[size_t(y * in.w + x)];
         const int p = r[0x30C0 + i], shape = p >> 2 & 0x1F;
@@ -713,14 +726,14 @@ bool Chrono::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
         const bool part = shape > 1 && c.plane == 0;
         if (part) for (int d = 0; d < 4; d++) {
             const int nx = x + (d == 0) - (d == 1), ny = y + (d == 2) - (d == 3);
-            const int other = nx < 0 || ny < 0 || nx >= in.w || ny >= in.h ? 0 : r[0x7040 + size_t(ny * 256 + nx)] & 3;
+            const int other = nx < 0 || ny < 0 || nx >= in.w || ny >= in.h ? 0 : r[0x7040 + cell(nx, ny)] & 3;
             if (other) { c.plane = other; break; }
         }
         c.closed = c.plane == 0;
         c.wall = shape == 1 || c.plane == 0;
         c.ramp = c.plane == 3 || shape == 0x16 || shape == 0x17 || shape == 0x1E;
-        if (x < w1 && y < h1) c.a = r[0x3000 + i] | (p & 1) << 8;
-        if (x < w2 && y < h2) c.b = r[0x3040 + i] | (p & 2) << 7;
+        c.a = r[0x3000 + ia] | (r[0x30C0 + ia] & 1) << 8;
+        c.b = r[0x3040 + ib] | (r[0x30C0 + ib] & 2) << 7;
         for (size_t q = 0; q < 4; q++) {
             if (c.a >= 0) c.wa[q] = uint16_t(w16(r, 0xB000 + size_t(c.a) * 8 + q * 2));
             if (c.b >= 0) c.wb[q] = uint16_t(w16(r, 0xB000 + size_t(c.b) * 8 + q * 2));
