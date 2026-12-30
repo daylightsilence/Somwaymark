@@ -471,7 +471,7 @@ void Lufia::stageNow(const uint8_t* r, int, StageNow& n) {
         if (r[0x5FA + i] == 0xFF || (r[0x622 + i] & 4)) continue;
         const int shape = r[0x1E216 + i] & 3, wide = shape & 2 ? 4 : 2, tall = shape & 1 ? 4 : 2;
         const int px = int16_t(w16(r, 0x1DDAE + i * 2)), py = int16_t(w16(r, 0x1DE3E + i * 2));
-        n.actors.push_back({r[0x1E25E + i] | (r[0x1E2A6 + i] & 1) << 8, wide, tall, px - int(n.camX) + wide * 4, py - int(n.camY) + 16});
+        n.actors.push_back({r[0x1E25E + i] | (r[0x1E2A6 + i] & 1) << 8, wide, tall, px - int(n.camX) + wide * 4, py - int(n.camY) + 16, int(i)});
     }
 }
 

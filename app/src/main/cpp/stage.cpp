@@ -31,6 +31,7 @@ Stage& Stage::get() { static Stage s; return s; }
 void Stage::reset() {
     known_ = camKnown_ = false;
     place_ = -1; good_ = 0;
+    people_.clear(); apart_.clear(); poses_[0].clear(); poses_[1].clear();
     map_.reset();
     std::lock_guard<std::mutex> l(m_);
     next_.on = false;
@@ -174,10 +175,23 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     if (input.flat) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) flat(x, y);
     if (input.mixed && lit && !input.flat) {
         std::vector<int> black(size_t(W * H), 0);
+        // The dark around rooms is not always black: also the one deep colour that fills most blocks evenly.
+        int deep = -1;
+        if (input.dusk) {
+            int many[128] = {};
+            for (int i = 0; i < W * H; i++) if (cells[size_t(i)].in) {
+                const int k = look(i % W * PX + 3, i / W * PX + 3);
+                bool even = k >= 0;
+                for (int e = 0; e < 256 && even; e += 5) even = look(i % W * PX + e % 16, i / W * PX + e / 16) == k;
+                if (even && (colors[k] & 31) + (colors[k] >> 5 & 31) + (colors[k] >> 10 & 31) <= 15) many[k]++;
+            }
+            const int k = int(std::max_element(many, many + 128) - many);
+            if (many[k] * 100 > W * H * 4) deep = k;
+        }
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (at(x, y).in) for (int e = 0; e < 256; e++) {
             const int k = look(x * PX + e % 16, y * PX + e / 16);
             const int c = k < 0 ? 0 : colors[k];
-            black[size_t(y * W + x)] += (c & 31) + (c >> 5 & 31) + (c >> 10 & 31) <= 5;
+            black[size_t(y * W + x)] += k == deep || (c & 31) + (c >> 5 & 31) + (c >> 10 & 31) <= 5;
         }
         std::vector<uint8_t> been(size_t(W * H), 0);
         auto spread = [&](int from, const std::function<bool(int)>& same) {
@@ -1539,7 +1553,7 @@ void Stage::frame(StageGame& game, const uint8_t* r, const WaymarkView* v, const
     if (!wanted) { why_ = "off"; spot_ = -1; }
     good_ = ok ? std::min(good_ + 1, 10) : 0;
     std::lock_guard<std::mutex> l(m_);
-    work_.on = good_ >= 2;
+    work_.on = good_ >= 1;
     work_.number = ++number_;
     if (work_.on) std::swap(next_, work_); else { next_.on = false; next_.number = number_; }
 }
@@ -1556,6 +1570,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     StageNow now;
     game.stageNow(r, known_ ? place_ : -1, now);
     const bool field = now.field;
+    if (field) third_ = now.third; else now.third = third_;      // weather goes on in a fight
     spot_ = -1;
     if (now.why) { why_ = now.why; return false; }
     if (w != 256 || h < 224 || !picture) { why_ = "picture size"; return false; }
@@ -1567,7 +1582,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     if (field && v->bright[first] == 15) spot_ = int64_t(now.place) << 16 | (std::max(0, int(now.camX)) / 192 & 255) << 8 | (std::max(0, int(now.camY)) / 160 & 255);
 
     if (field) {
-        if (now.place != place_) { place_ = now.place; moving_.assign(1024, 0); lively_.assign(128, 0); colors_.clear(); recheck_ = rechecks_ = 0; known_ = false; camKnown_ = false; map_.reset(); raw_.clear(); }
+        if (now.place != place_) { place_ = now.place; moving_.assign(1024, 0); lively_.assign(128, 0); colors_.clear(); recheck_ = rechecks_ = 0; known_ = false; camKnown_ = false; map_.reset(); raw_.clear(); people_.clear(); }
         if (v->bright[first] == 0) { why_ = "dark"; return false; }
         if (now.raw != raw_ || now.originX != originX_ || now.originY != originY_) {
             raw_.swap(now.raw);
@@ -1579,7 +1594,9 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     if (!known_ || (!field && !map_)) { why_ = "map not read yet"; return false; }
 
     // The second layer must lie on the first; a sky that moves by itself has no place in the scene yet.
-    if (field && (wrap(v->h1[first] - v->h2[first], 256) || wrap(v->v1[first] - v->v2[first], 256))) { why_ = "layers move apart here"; return false; }
+    if (field && !now.under && (wrap(v->h1[first] - v->h2[first], 256) || wrap(v->v1[first] - v->v2[first], 256))) apart_.insert(now.place);
+    // Once is enough: going back and forth between both ways of drawing in one place would only irritate.
+    if (field && apart_.count(now.place)) { why_ = "layers move apart here"; return false; }
 
     // The camera: memory may already be one frame ahead of the picture, the scroll registers are not.
     const int hs = v->h1[first], vs = v->v1[first];
@@ -1717,18 +1734,27 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
             int best = 1000;
             for (size_t i = 0; i < now.actors.size(); i++) {
                 const StageActor& a = now.actors[i];
-                const int d = (p.tile - a.tile) & 0x1FF, dx = std::abs(p.x + p.size / 2 - a.x), dy = p.y - a.y;
-                if ((d & 15) >= a.wide || (d >> 4) >= a.tall || dx >= 48 || dy <= -90 || dy >= 4) continue;
-                const int score = dx * 2 + std::abs(dy + 20) + ((d & 15) >= 8 ? 40 : 0);
+                // The game may be a frame or two ahead of the picture, which then still shows the pose before.
+                bool mine = false, half = false;
+                auto fits = [&](int tile) { const int d = (p.tile - tile) & 0x1FF; if ((d & 15) < a.wide && (d >> 4) < a.tall) { mine = true; half = (d & 15) >= 8; } };
+                fits(a.tile);
+                for (auto& old : poses_) for (auto& k : old) if (!mine && k.id == a.id && std::abs(k.x - a.x) < 24 && std::abs(k.y - a.y) < 24) fits(k.tile);
+                const int dx = std::abs(p.x + p.size / 2 - a.x), dy = p.y - a.y;
+                if (!mine || dx >= 48 || dy <= -90 || dy >= 4) continue;
+                const int score = dx * 2 + std::abs(dy + 20) + (half ? 40 : 0);
                 if (score < best) { best = score; p.owner = int(i); }
             }
             if (p.owner >= 0) { int& b = bottom[size_t(p.owner)]; b = std::max(b, p.y + p.size); }
         }
         for (size_t i = 0; i < now.actors.size(); i++) {
             const StageActor& a = now.actors[i];
-            foot.push_back(float(bottom[i] - a.y >= 0 && bottom[i] - a.y < 14 ? bottom[i] : a.y)); middle.push_back(float(a.x));
+            // How far the picture reaches below that line may change from frame to frame; the line itself moves calmly.
+            int below = bottom[i] - a.y >= 0 && bottom[i] - a.y < 14 ? bottom[i] - a.y : 0;
+            for (auto& k : people_) if (k.id == a.id && std::fabs(k.x - camX - float(a.x)) < 28) { below = std::max(k.below - 1, std::min(k.below + 1, below)); break; }
+            foot.push_back(float(a.y + below)); middle.push_back(float(a.x));
         }
     }
+    poses_[1].swap(poses_[0]); poses_[0] = now.actors;
     // Everything else: pieces that touch belong together and stand on their lowest line.
     for (size_t i = 0; i < parts.size(); i++) if (parts[i].owner < 0) {
         const int id = int(foot.size());
@@ -1749,6 +1775,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     f.sprites.clear();
     std::vector<StageSpriteVertex> edges;
     auto face = [](std::vector<StageSpriteVertex>& to, const StageSpriteVertex& a, const StageSpriteVertex& b, const StageSpriteVertex& c, const StageSpriteVertex& d) { to.insert(to.end(), {a, b, c, a, c, d}); };
+    std::vector<Known> people;
     std::vector<int> who(size_t(320 * 320));        // per group: which pixel of which tile is seen at a place; -1: none
     for (size_t g = 0; g < foot.size(); g++) {
         int x0 = 1000, y0 = 1000, x1 = -1000, y1 = -1000;
@@ -1767,15 +1794,27 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
             }
         }
         // Somebody whom the game itself does not show, because the floor or everything else is drawn over them, is not there yet.
-        int drawn = 0, seen = 0;
+        int drawn = 0, seen = 0, veiled = 0;
         for (auto& p : parts) if (p.owner == int(g)) for (int y = 0; y < p.size; y++) for (int x = 0; x < p.size; x++) {
             const int px = p.x + x, py = p.y + y;
             if (px < 0 || px > 255 || py < 0 || py > 223 || flatLine(py) || spot(px, py) < 0) continue;
+            const int top = v->depth[py * 512 + px];
+            if (now.third && (top == 49 || top == 35)) { veiled++; continue; }      // snow or mist in front says nothing
             drawn++;
-            seen += v->depth[py * 512 + px] == 36 + 4 * p.level;
+            seen += top == 36 + 4 * p.level;
         }
-        if (drawn >= 12 && !seen) continue;
         const float fx = camX + middle[g], fy = camY + foot[g] + 1;
+        // That is decided when they appear. Later they only pass behind something, and must not blink.
+        const int id = g < now.actors.size() ? now.actors[g].id : -1;
+        Known me{id, fx, fy, 0, 0, g < now.actors.size() ? int(foot[g]) - now.actors[g].y : 0, seen > 0, false};
+        me.shown |= veiled > 0 && drawn < 12;
+        const Known* was = nullptr;
+        for (auto& k : people_) if (k.id == id && std::fabs(k.x - fx) < 28 && std::fabs(k.y - fy) < 28 && (!was || std::fabs(k.x - fx) + std::fabs(k.y - fy) < std::fabs(was->x - fx) + std::fabs(was->y - fy))) was = &k;
+        if (was) { me.shown |= was->shown; me.hidden = seen || drawn < 12 ? 0 : was->hidden + 1; }
+        const bool lead = id >= 0 && now.lead && std::fabs(fx + left - now.leadX) < 10 && std::fabs(fy + top - now.leadY) < 14;
+        if (!lead && me.hidden > 150) me.shown = false;      // gone for good, such as below the floor
+        if (!me.shown && drawn < 12 && !drawn) me.shown = was && was->shown;
+        if (!me.shown) { people.push_back(me); continue; }
         // On stairs a step forward and up: the same place in the picture, but clear of the steps.
         float ground = level(fx, fy - 3), z = ground + (ramp(fx, fy - 3) ? 12.f : 0.f);
         // The game says who is in front. Someone it draws over a thing, though they stand further back, like a
@@ -1794,6 +1833,10 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
             const float step = reach + 0.5f - fy - z;
             if (before > behind && step > 0 && step < 112) { z += step; ground += step; }
         }
+        // Forward at once, or they would be hidden for a moment; back only softly, as many go to and fro at an edge.
+        if (was && was->placed) { const float to = z, before = was->y + was->z; if (fy + to < before - 3) { z = std::max(to, before - 2.f - fy); ground += z - to; } }
+        me.z = z; me.placed = true;
+        people.push_back(me);
         const float y = fy + z, deep = 3;
         auto X = [&](int x) { return camX + float(x); };
         auto Z = [&](int y) { return z + foot[g] - float(y); };
@@ -1826,6 +1869,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
             face(edges, {E, y - deep, Z(py), u, v, pal, ground}, {E, y, Z(py), u, v, pal, ground}, {E, y, Z(py + 1), u, v, pal, ground}, {E, y - deep, Z(py + 1), u, v, pal, ground});
         }
     }
+    people_.swap(people);
     f.edges = f.sprites.size();
     f.sprites.insert(f.sprites.end(), edges.begin(), edges.end());
 

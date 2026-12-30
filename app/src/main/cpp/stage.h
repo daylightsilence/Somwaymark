@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 #include "../../../../core/view.h"
 
@@ -50,8 +51,8 @@ struct StageCell { int a = -1, b = -1; uint16_t wa[4] = {}, wb[4] = {}; bool wal
     // upper right, lower left, lower right. plane: height of the floor, from 1 on, only as an order.
     // hollow: 1 closed, but without a wall around it, so perhaps water; 2 a hole or water, things fall into it.
     // closed: no part of the world one can be in, such as rock, water, or the inside of a wood.
-struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; bool mixed = false, flat = false; };     // at most 64 x 64; mixed: blocks hold ground and things in one picture; flat: nothing stands
-struct StageActor { int tile, wide, tall, x, y; };       // first sprite tile, size in tiles, middle and foot in the picture
+struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; bool mixed = false, flat = false, dusk = false; };     // at most 64 x 64; mixed: blocks hold ground and things in one picture; flat: nothing stands; dusk: the dark around its rooms has a colour
+struct StageActor { int tile, wide, tall, x, y, id = 0; };       // first sprite tile, size in tiles, middle and foot in the picture
 struct StageNow {
     const char* why = nullptr;                     // set: no 3D now
     bool field = false;                            // walking about; not set: a fight on the map as it was
@@ -61,6 +62,7 @@ struct StageNow {
     int originX = 0, originY = 0;                  // first cell of the input, for maps larger than 64 x 64
     bool lead = false;
     float leadX = 0, leadY = 0;
+    bool under = false;                            // the second layer lies far below and may lag behind a little
     int third = 0;                                 // third layer: 0 text, 1 mist or light, 2 mist with text in front
     std::vector<StageActor> actors;
 };
@@ -76,7 +78,7 @@ public:
     static Stage& get();
     bool wanted = false;                           // set on the emulation thread
     void reset();                                  // another game or state
-    void moved() { camKnown_ = false; }            // went back in time
+    void moved() { camKnown_ = false; people_.clear(); }            // went back in time
     // After a frame. picture: 256 x 224 before markers were drawn on it.
     void frame(StageGame& game, const uint8_t* ram, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
     bool take(StageFrame& out, uint32_t& seen);    // for the drawing thread; false: nothing newer
@@ -104,5 +106,10 @@ private:
     bool known_ = false, camKnown_ = false;
     float camX_ = 0, camY_ = 0, ground_ = 0;
     int lastH_ = 0, lastV_ = 0;
+    int third_ = 0;
+    struct Known { int id; float x, y, z; int hidden, below; bool shown, placed; };      // people and things of the last picture
+    std::vector<Known> people_;
+    std::vector<StageActor> poses_[2];             // the last two frames
+    std::set<int> apart_;                          // places whose second layer moves by itself
     std::shared_ptr<const StageMap> map_;
 };
