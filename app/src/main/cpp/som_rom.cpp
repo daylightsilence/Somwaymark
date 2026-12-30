@@ -2,6 +2,7 @@
 // Formats follow the public disassembly notes (verdite-project, cidwel); no game data is included.
 #include "som.h"
 #include <algorithm>
+#include <bitset>
 #include <cstring>
 #include <queue>
 
@@ -80,17 +81,24 @@ namespace {
 struct Walker {
     const Rom& r;
     ScriptInfo& out;
+    ScriptPaths* all = nullptr;                    // set: also follow what the flags do not allow yet
     int budget = 4000;
+    std::vector<Need> needs;                       // of the path that is being followed
+    std::bitset<256> own;                          // flags this path has set itself
 
     uint32_t start(int ev) const {
         ev &= 0x7FF;
         return ev < 0x400 ? 0xC90000 + r.w(0xC90000 + 2 * ev) : 0xCA0000 + r.w(0xCA0000 + 2 * (ev - 0x400));
     }
     void finish(int warp) {
+        if (all && warp >= 0 && all->warps.size() < 64) all->warps.push_back({warp, needs});
         if (warp < 0) out.mayStay = true;
         else if (std::find(out.warps.begin(), out.warps.end(), warp) == out.warps.end()) out.warps.push_back(warp);
     }
-    void wrote(int f) {
+    void wrote(int f, int from, int to) {
+        own.set(size_t(f));
+        if (all && from != to && all->changes.size() < 256) all->changes.push_back({f, from, to, needs});
+        if (to > from && std::find(out.raises.begin(), out.raises.end(), f) == out.raises.end()) out.raises.push_back(uint8_t(f));
         if (std::find(out.writes.begin(), out.writes.end(), f) == out.writes.end()) out.writes.push_back(uint8_t(f));
     }
     void walk(uint32_t p, uint32_t ret, int warp, const Flags* known, int depth) {
@@ -116,7 +124,9 @@ struct Walker {
                     if (depth > 24) return;
                     for (int i = 0; i <= options; i++) {
                         if (i == 0 && r.b(p) == 0 && r.b(p + 1) == 0) continue;
+                        const auto keep = own;
                         walk(p + 2 * i, ret, warp, fp, depth + 1);
+                        own = keep;
                     }
                     return;
                 }
@@ -136,9 +146,9 @@ struct Walker {
                 case 0x1F: if (a == 3 || a == 4 || a == 7) return finish(warp); p += 2; continue;
                 case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
                     ret = p + 2; p = start((op & 7) << 8 | a); continue;
-                case 0x29: wrote(a); f[a] = uint8_t((f[a] & 0xF0) | std::min(15, (f[a] & 15) + 1)); p += 2; continue;
-                case 0x2A: wrote(a); f[a] = uint8_t((f[a] & 0xF0) | std::max(0, (f[a] & 15) - 1)); p += 2; continue;
-                case 0x30: wrote(a); f[a] = uint8_t((f[a] & 0xF0) | (c & 15)); p += 3; continue;
+                case 0x29: wrote(a, f[a] & 15, std::min(15, (f[a] & 15) + 1)); f[a] = uint8_t((f[a] & 0xF0) | std::min(15, (f[a] & 15) + 1)); p += 2; continue;
+                case 0x2A: wrote(a, f[a] & 15, std::max(0, (f[a] & 15) - 1)); f[a] = uint8_t((f[a] & 0xF0) | std::max(0, (f[a] & 15) - 1)); p += 2; continue;
+                case 0x30: wrote(a, f[a] & 15, c & 15); f[a] = uint8_t((f[a] & 0xF0) | (c & 15)); p += 3; continue;
                 case 0x2D: p += (a == 5 || a == 6 || (a >= 0x80 && a <= 0x8F)) ? 4 : 2; continue;
                 case 0x1E: case 0x28: case 0x2B: case 0x2C: case 0x2E: case 0x2F: p += 2; continue;
                 case 0x31: case 0x32: case 0x33: case 0x34: case 0x36: case 0x37: case 0x43: p += 3; continue;
@@ -154,10 +164,27 @@ struct Walker {
                 default: p++; continue;
             }
             p += skip;
+            // The answer to a question and "not enough gold" are no conditions one could fulfil elsewhere.
+            if (all && op == 0x42 && (a == 0x0A || a == 0x0F) && !own[size_t(a)]) known2 = -1;
+            if (all && known2 >= 0 && !own[size_t(a)] && needs.size() < 3 && depth < 16) {
+                const Need need{a, c >> 4, c & 15, known2 == 1};
+                int v = need.outside ? (need.hi < 15 ? need.hi + 1 : need.lo - 1) : f[a] < need.lo ? need.lo : need.hi;
+                if (v >= 0 && need.met(v)) {
+                    Flags g = f;
+                    g[a] = uint8_t((f[a] & 0xF0) | v);
+                    const auto keep = own;
+                    needs.push_back(need);
+                    walk(known2 ? p + 2 : p, ret, warp, &g, depth + 1);
+                    needs.pop_back();
+                    own = keep;
+                }
+            }
             if (known2 == 1) continue;
             if (known2 == 0) { p += 2; continue; }
             if (depth > 24) return;
+            const auto keep = own;
             walk(p + 2, ret, warp, fp, depth + 1);   // test false
+            own = keep;
         }
     }
 };
@@ -172,9 +199,18 @@ ScriptInfo Rom::script(int event, const Flags* flags) const {
         else s.mayStay = true;
         return s;
     }
-    Walker w{*this, s};
+    Walker w{*this, s, nullptr, 4000, {}, {}};
     w.walk(w.start(event), 0, -1, flags, 0);
     return s;
+}
+
+ScriptPaths Rom::paths(int event, const Flags& flags) const {
+    ScriptPaths all;
+    if (event <= 0 || event >= 0x800) return all;
+    ScriptInfo s;
+    Walker w{*this, s, &all, 12000, {}, {}};
+    w.walk(w.start(event), 0, -1, &flags, 0);
+    return all;
 }
 
 // ---- tile layers ---------------------------------------------------------------------------

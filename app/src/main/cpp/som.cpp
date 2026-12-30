@@ -45,6 +45,7 @@ Game::~Game() { if (worker_.joinable()) worker_.join(); }
 bool Game::init(const uint8_t* rom, size_t size) {
     if (worker_.joinable()) worker_.join();
     reset();
+    sources_.clear();
     return rom_.load(rom, size);
 }
 
@@ -136,11 +137,80 @@ std::vector<Goal> Game::sideGoals(const uint8_t* r) const {
     return v;
 }
 
+// ---- what comes first ----------------------------------------------------------------------
+
+// Where each script can be started: by a person or thing, by a tile, or by entering a map.
+const std::map<int, std::vector<Game::Source>>& Game::sources() const {
+    if (sources_.empty()) for (int m = 0; m < 511; m++) {
+        for (auto& e : rom_.entities(m)) if (e.event > 0 && e.event < 0x800 && (e.type < 0x57 || e.type > 0x7F)) sources_[e.event].push_back({m, true, e});
+        for (int w : rom_.triggers(m)) if (w > 0 && w < 0x800) {
+            auto& v = sources_[w];
+            if (v.empty() || v.back().map != m || v.back().entity) v.push_back({m, false, {}});
+        }
+    }
+    return sources_;
+}
+
+const ScriptPaths& Game::pathsOf(int event, const Flags& f, Paths& paths) const {
+    auto it = paths.find(event);
+    return it != paths.end() ? it->second : paths[event] = rom_.paths(event, f);
+}
+
+// The conditions that keep the goal's own scripts from doing their work, and its bosses from being there.
+std::vector<Need> Game::missing(const Goal& goal, const Flags& f, Paths& paths) const {
+    std::vector<Need> v;
+    auto want = [&](const Need& n) { if (!n.met(f[n.flag] & 15) && std::find(v.begin(), v.end(), n) == v.end()) v.push_back(n); };
+    for (int m : goal.bosses) for (auto& e : rom_.entities(m)) if (e.type >= 0x57 && e.type <= 0x7F && f[e.flag] < e.lo) want({e.flag, e.lo, e.hi, false});
+    if (goal.flags.empty()) return v;
+    for (auto& s : sources()) {
+        for (auto& at : s.second) {
+            if (!has(goal.maps, at.map)) continue;
+            for (auto& c : pathsOf(s.first, f, paths).changes) if (c.to > (f[c.flag] & 15) && has(goal.flags, c.flag)) {
+                if (at.entity) want({at.e.flag, at.e.lo, at.e.hi, false});
+                for (auto& n : c.needs) want(n);
+            }
+        }
+    }
+    return v;
+}
+
+Goal Game::before(std::vector<Need> needs, const Flags& f, Paths& paths) const {
+    Goal g;
+    std::vector<Need> known;
+    auto far = [](const Need& n, int v) { return n.met(v) ? 0 : n.outside ? 1 : v < n.lo ? n.lo - v : v - n.hi; };
+    for (int depth = 0; depth < 5 && !needs.empty(); depth++) {
+        std::vector<Need> next;
+        for (auto& n : needs) {
+            if (std::find(known.begin(), known.end(), n) != known.end()) continue;
+            known.push_back(n);
+            const int now = f[n.flag] & 15;
+            if (n.met(now)) continue;
+            std::vector<int> ready;
+            for (auto& s : sources()) for (auto& c : pathsOf(s.first, f, paths).changes) {
+                if (c.flag != n.flag || far(n, c.to) >= far(n, now)) continue;
+                for (auto& at : s.second) {
+                    std::vector<Need> open = c.needs;
+                    if (at.entity) { const Need there{at.e.flag, at.e.lo, at.e.hi, false}; if (!there.met(f[at.e.flag] & 15)) open.push_back(there); }
+                    if (!open.empty()) { next.insert(next.end(), open.begin(), open.end()); continue; }
+                    if (!has(ready, s.first)) ready.push_back(s.first);
+                }
+            }
+            // What very many scripts do says nothing about where to go.
+            if (ready.size() <= 24) g.events.insert(g.events.end(), ready.begin(), ready.end());
+            for (int m = 0; m < 511; m++) for (auto& e : rom_.entities(m))        // a boss whose defeat moves this flag on
+                if (e.type >= 0x57 && e.type <= 0x7F && e.hi < 15 && e.flag == n.flag && now >= e.lo && now <= e.hi && far(n, e.hi + 1) < far(n, now) && !has(g.bosses, m)) g.bosses.push_back(m);
+        }
+        if (!g.events.empty() || !g.bosses.empty()) break;
+        needs.swap(next);
+    }
+    return g;
+}
+
 // ---- route finding -------------------------------------------------------------------------
 
 Route Game::find(const Pos& from, const MapGrid& live, const Pos& savedPos, const Goal& goal, const Flags& flags,
                  bool strict, bool air) const {
-    struct Node { Pos p; int cost; int back; Pos backPos; Route first; bool start; };
+    struct Node { Pos p; int cost; int back; Pos backPos; Route first; bool start; };      // first.gate: see Route
     struct Spot { int x, y, layer, event; };
     Route best;
     best.cost = INF;
@@ -164,8 +234,9 @@ Route Game::find(const Pos& from, const MapGrid& live, const Pos& savedPos, cons
     auto writes = [&](int ev) {
         if (ev >= 0x800 || ev == 0) return false;
         // Always judged with the real flags: a villager who has nothing new to say is no goal.
+        if (!goal.events.empty()) return has(goal.events, ev);
         ScriptInfo s = rom_.script(ev, &flags);
-        for (int f : goal.flags) if (std::find(s.writes.begin(), s.writes.end(), uint8_t(f)) != s.writes.end()) return true;
+        for (int f : goal.flags) if (std::find(s.raises.begin(), s.raises.end(), uint8_t(f)) != s.raises.end()) return true;
         return false;
     };
     auto add = [&](Node n) {
@@ -242,8 +313,10 @@ Route Game::find(const Pos& from, const MapGrid& live, const Pos& savedPos, cons
             }
             if (!any) offer(3000, false, {});
         }
-        if (has(goal.maps, n.p.map)) {
-            bool any = false;
+        // Some things happen by themselves as soon as one enters.
+        if (!n.start && !words.empty() && rom_.entryTrigger(n.p.map) && (!goal.events.empty() || has(goal.maps, n.p.map)) && writes(words[0])) offer(0, true, {});
+        if (!goal.events.empty() || has(goal.maps, n.p.map)) {
+            bool any = !goal.events.empty();
             for (auto& e : ents) if (exists(e) && writes(e.event)) {
                 any = true;
                 offer(std::min(4000, reach(e.x, e.y, e.layer)), true, {e.x, e.y, e.layer, e.event});
@@ -255,7 +328,7 @@ Route Game::find(const Pos& from, const MapGrid& live, const Pos& savedPos, cons
             if (!any) offer(5000 + 20 * int(std::find(goal.maps.begin(), goal.maps.end(), n.p.map) - goal.maps.begin()), false, {});
         }
         // Ways out.
-        auto go = [&](int warp, int extra, Route first, int cell) {
+        auto go = [&](int warp, int extra, Route first, int cell, int ev) {
             Node k{};
             if (warp >= 0x10000) {                                 // a flight that lands by itself
                 uint32_t a = 0xC67C80 + 4 * (warp & 0x7F);
@@ -268,13 +341,17 @@ Route Game::find(const Pos& from, const MapGrid& live, const Pos& savedPos, cons
             k.back = n.p.map;
             k.backPos = n.p; k.backPos.x = cell & 127; k.backPos.y = cell >> 7 & 127; k.backPos.layer = cell >> 14 & 1;
             k.first = n.start ? first : n.first;
+            if (!strict && k.first.gate < 0) {                     // is this way still closed?
+                const ScriptInfo now = rom_.script(ev, &flags);
+                if (!has(now.warps, warp)) { k.first.gate = ev; k.first.gateWarp = warp; }
+            }
             add(k);
         };
         for (auto& x : exits) {
             if (x.first >= int(words.size())) continue;
             Route f; f.trigger = x.first;
             f.x = x.second.second & 127; f.y = x.second.second >> 7 & 127; f.layer = x.second.second >> 14;
-            for (int wp : script(words[x.first]).warps) go(wp, x.second.first, f, x.second.second);
+            for (int wp : script(words[x.first]).warps) go(wp, x.second.first, f, x.second.second, words[x.first]);
         }
         for (auto& e : ents) {
             if (!exists(e) || e.event == 0) continue;
@@ -282,7 +359,7 @@ Route Game::find(const Pos& from, const MapGrid& live, const Pos& savedPos, cons
             if (s.warps.empty()) continue;
             Route f; f.viaObject = true; f.event = e.event; f.x = e.x; f.y = e.y; f.layer = e.layer;
             int rc = std::min(4000, reach(e.x, e.y, e.layer));
-            for (int wp : s.warps) go(wp, rc + 25, f, e.layer << 14 | e.y << 7 | e.x);
+            for (int wp : s.warps) go(wp, rc + 25, f, e.layer << 14 | e.y << 7 | e.x, e.event);
         }
         // "Back outside" tiles return to wherever you came from.
         if (n.back >= 0 && n.back != n.p.map) {
@@ -349,15 +426,52 @@ void Game::startSearch(const uint8_t* r, const Pos& p) {
 }
 
 void Game::work(std::shared_ptr<Shot> s, uint32_t ticket) {
-    auto best = [&](const Goal& g) {
+    Paths paths;
+    auto open = [&](const Goal& g) {                              // over ways that are open now
         if (s->air) return find(s->from, s->live, s->saved, g, s->flags, true, true);     // already flying
         Route r = find(s->from, s->live, s->saved, g, s->flags, true, false);
-        if (!r.found) r = find(s->from, s->live, s->saved, g, s->flags, false, false);
         if (s->flammie && !r.here && (!r.found || r.cost > 350)) {
             Route a = find(s->from, s->live, s->saved, g, s->flags, true, true);
             if (a.found && (!r.found || a.cost + 250 < r.cost)) return a;
         }
         return r;
+    };
+    auto best = [&](const Goal& g) {
+        const Route r = open(g);
+        if (r.found && r.exact) return r;
+        auto first = [&](const std::vector<Need>& needs) {
+            const Goal b = before(needs, s->flags, paths);
+            Route x;
+            if (!b.events.empty() || !b.bosses.empty()) x = open(b);
+            x.first = true;
+            return x;
+        };
+        // The goal is not there yet: what has to happen before?
+        Route x = first(missing(g, s->flags, paths));
+        if (x.found && x.exact) return x;
+        // Or the way is closed: what opens it?
+        Route loose;
+        if (!r.found && !s->air) {
+            loose = find(s->from, s->live, s->saved, g, s->flags, false, false);
+            if (loose.found && loose.gate >= 0) {
+                std::vector<Need> needs;
+                size_t few = 99;
+                for (auto& w : pathsOf(loose.gate, s->flags, paths).warps) if (w.to == loose.gateWarp && !w.needs.empty() && w.needs.size() < few) { few = w.needs.size(); needs = w.needs; }
+                x = first(needs);
+                if (x.found && x.exact) return x;
+            }
+        }
+        // Somebody at the goal who has something new to say, rather than nobody at all.
+        if (r.found && !g.maps.empty()) {
+            Goal news;
+            std::set<int> seen;
+            for (int m : g.maps) for (auto& e : rom_.entities(m)) {
+                if ((e.type >= 0x57 && e.type <= 0x7F) || e.event == 0 || e.event >= 0x800 || s->flags[e.flag] < e.lo || s->flags[e.flag] > e.hi || !seen.insert(e.event).second) continue;
+                for (int f : rom_.script(e.event, &s->flags).raises) if (f >= 0x10 && f < 0x60) { news.events.push_back(e.event); break; }
+            }
+            if (!news.events.empty()) { x = open(news); x.first = true; if (x.found && x.exact) return x; }
+        }
+        return r.found ? r : loose;
     };
     Result res;
     if (s->wantStory) {
@@ -516,6 +630,7 @@ void Game::frame(uint8_t* r) {
                 if (!s.found) t += " (no route known from here)";
                 else if (!s.flyCells.empty()) t += " (call Flammie)";
                 else if (s.here && !s.exact) t += " (somewhere on this map)";
+                else if (s.first) t += s.here && s.event > 0 ? "\nFirst: whoever or whatever is marked here" : "\nFirst: something else, the marker leads there";
             } else if (arrow_ && arrowX_ == 0 && arrowY_ == 0) t += " (land here)";
         }
         if (settings.side && res.side.found) t += (t.empty() ? "Side: " : "\nSide: ") + res.sideTitle;
@@ -552,8 +667,8 @@ std::string Game::debugInfo(const uint8_t* r) {
     Pos p = leaderPos(r);
     char b[400];
     int a = ACTORS + leader(r) * 0x200;
-    std::snprintf(b, sizeof b, "step %d map %d tile %d,%d,%d cam %d,%d screen %d,%d size %dx%d\nroute map %d found %d here %d exact %d cost %d exit %d event %X back %d to %d fly %d\nflags ",
-        beatShown_, p.map, p.x, p.y, p.layer, camX_, camY_, w16(r, a + 0x20), w16(r, a + 0x22), r[0x9C], r[0x9D],
+    std::snprintf(b, sizeof b, "step %d first %d map %d tile %d,%d,%d cam %d,%d screen %d,%d size %dx%d\nroute map %d found %d here %d exact %d cost %d exit %d event %X back %d to %d fly %d\nflags ",
+        beatShown_, res.story.first, p.map, p.x, p.y, p.layer, camX_, camY_, w16(r, a + 0x20), w16(r, a + 0x22), r[0x9C], r[0x9D],
         fm, res.story.found, res.story.here, res.story.exact, res.story.found ? res.story.cost : -1, res.story.trigger,
         res.story.event < 0 ? 0 : res.story.event, res.story.returnTile, res.story.goalMap, int(res.story.flyCells.size()));
     std::string s = b;
