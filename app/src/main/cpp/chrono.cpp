@@ -699,6 +699,7 @@ bool Chrono::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
     in.w = std::max(w1, w2); in.h = std::max(h1, h2);
     if (in.w > 64 || in.h > 64) return false;
     in.cells.resize(size_t(in.w * in.h));
+    in.mixed = true;
     const Shown a(r, int(n.camX), int(n.camY));
     for (int y = 0; y < in.h; y++) for (int x = 0; x < in.w; x++) {
         const size_t i = size_t(y * 256 + x);

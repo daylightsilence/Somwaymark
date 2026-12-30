@@ -2,6 +2,7 @@
 // and Triggered Chrono; the code and the way heights are worked out are this project's own.
 #include "stage.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -37,7 +38,7 @@ void Stage::reset() {
 }
 
 // tiles: their pixels, 256 x 256. wet, tone: 8 x 1024, for each palette and tile: is it water; its average colour.
-std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone) {
+std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone, const uint16_t* colors) {
     uint8_t fill[1024];                            // how many of the 64 pixels of each tile are set
     for (int t = 0; t < 1024; t++) {
         int n = 0;
@@ -226,6 +227,237 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         float last = 0;
         for (int y = H - 1; y >= 0; y--) { Cell& c = at(x, y); if (c.walk) last = c.level; else c.level = last; }
     }
+    // ---- blocks that hold both a thing and the ground around it ----
+    // The game closes whole blocks of 16 x 16. Where the ground's own picture runs on into a closed block, those
+    // pixels stay on the ground, and only the rest stands. soil: per pixel, bit 0/1: that layer's pixel is ground.
+    std::vector<uint8_t> soil(1024 * 1024, 0);
+    uint8_t same[128];                              // equal colours get one number
+    for (int i = 0; i < 128; i++) { same[i] = uint8_t(i); for (int j = 0; j < i; j++) if (colors[j] == colors[i] && j % 16) { same[i] = uint8_t(j); break; } }
+    auto color = [&](int px, int py, int l) {       // number of the colour, or -1 where the layer is open
+        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
+        const int word = out->words[t * 2 + size_t(l)], n = word & 0x3FF;
+        const int i = word & 0x4000 ? 7 - (px & 7) : px & 7, j = word & 0x8000 ? 7 - (py & 7) : py & 7;
+        const int c = tiles[((n >> 5) * 8 + j) * 256 + (n & 31) * 8 + i];
+        return c ? int(same[(word >> 10 & 7) * 16 + c]) : -1;
+    };
+    auto look = [&](int px, int py) {               // the pixel one sees, of either layer
+        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
+        const int a = color(px, py, 0), b = color(px, py, 1);
+        const bool over = (out->words[t * 2 + 1] & 0x2000) && !(out->words[t * 2] & 0x2000);
+        return over ? (b >= 0 ? b : a) : (a >= 0 ? a : b);
+    };
+    auto standing = [&](int x, int y) {             // what is left of a block, after some of it turned out to be ground
+        Cell& c = at(x, y);
+        int pixels = 0, votes[8] = {};
+        for (int q = 0; q < 4; q++) {
+            const size_t t = size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1));
+            int left = 0;
+            bool layer[2] = {false, false};
+            for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) {
+                const int px = x * PX + (q & 1) * 8 + i, py = y * PX + q / 2 * 8 + j, gone = soil[size_t(py * 1024 + px)];
+                bool on = false;
+                for (int l = 0; l < 2; l++) if ((out->part[t] >> l & 1) && color(px, py, l) >= 0) {
+                    if (gone >> l & 1) { c.ground = true; continue; }
+                    on = layer[l] = true; votes[out->words[t * 2 + size_t(l)] >> 10 & 7]++;
+                }
+                left += on;
+            }
+            for (int l = 0; l < 2; l++) if (!layer[l] && (out->part[t] >> l & 1)) out->part[t] = uint8_t(out->part[t] & ~(1 << l));
+            pixels += left;
+        }
+        c.object = pixels > 0;
+        c.holes = c.object && pixels < 250;
+        if (c.object) c.color = int(std::max_element(votes, votes + 8) - votes); else { c.over = c.door = false; }
+    };
+    if (input.mixed) {
+        // While the screen is still dark every colour looks alike, and nothing can be said.
+        int light = 0;
+        for (int i = 0; i < 128; i++) light += (colors[i] & 31) + (colors[i] >> 5 & 31) + (colors[i] >> 10 & 31);
+        const bool lit = light > 128 * 9;
+        out->dim = !lit;
+        // A block below higher ground is its wall; the ground at its upper edge belongs up there.
+        std::vector<uint8_t> may(size_t(W * H), 0);
+        for (int x = 0; x < W; x++) {
+            float above = -1000;
+            for (int y = 0; y < H; y++) {
+                Cell& c = at(x, y);
+                if (c.walk) above = c.level;
+                may[size_t(y * W + x)] = lit && c.object && c.wall && !c.door && above <= c.level + 4;
+            }
+        }
+        std::vector<int8_t> image(size_t(W * PX) * size_t(H * PX));
+        for (int py = 0; py < H * PX; py++) for (int px = 0; px < W * PX; px++) image[size_t(py * W * PX + px)] = int8_t(look(px, py));
+        auto shown = [&](int px, int py) { return int(image[size_t(py * W * PX + px)]); };
+        // Which colours is the open floor made of, near each block?
+        std::vector<std::vector<std::pair<int, float>>> made(size_t(W * H));
+        std::vector<std::array<uint64_t, 2>> has(size_t(W * H), std::array<uint64_t, 2>{0, 0});       // those that are no rare speck
+        auto holds = [](const std::array<uint64_t, 2>& m, int k) { return k >= 0 && (m[size_t(k >> 6)] >> (k & 63) & 1); };
+        auto openFloor = [&](int x, int y) { const Cell& c = at(x, y); return c.walk && c.in && !c.object; };
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (openFloor(x, y)) {
+            const size_t n = size_t(y * W + x);
+            int count[128] = {};
+            for (int j = 0; j < PX; j++) for (int i = 0; i < PX; i++) { const int k = shown(x * PX + i, y * PX + j); if (k >= 0) count[k]++; }
+            for (int k = 0; k < 128; k++) if (count[k]) { made[n].push_back({k, float(count[k]) / 256.f}); if (count[k] > 3) has[n][size_t(k >> 6)] |= uint64_t(1) << (k & 63); }
+        }
+        // Floors that are used often are plain ones; a block with half a root on it must not teach us its colours.
+        auto plain = [&](int x, int y) {
+            const size_t n = size_t(y * W + x);
+            return openFloor(x, y) && ((chipA[n] >= 0 && filled(at(x, y).a[0]) == 64 && walked[0][size_t(chipA[n])] >= 4) || (chipB[n] >= 0 && walked[1][size_t(chipB[n])] >= 4));
+        };
+        std::vector<uint8_t> earth(1024 * 1024, 0);  // 1: a floor colour among floor colours
+        std::vector<std::vector<int>> near(size_t(W * H));
+        std::vector<std::array<uint64_t, 2>> around(size_t(W * H), std::array<uint64_t, 2>{0, 0});
+        std::vector<int> work;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (may[size_t(y * W + x)]) work.push_back(y * W + x);
+        for (int k : work) {
+            const int x = k % W, y = k / W;
+            for (int reach = 2; reach <= 6 && near[size_t(k)].empty(); reach += 2)
+                for (int j = std::max(0, y - reach); j <= std::min(H - 1, y + reach); j++) for (int i = std::max(0, x - reach); i <= std::min(W - 1, x + reach); i++)
+                    if (plain(i, j)) near[size_t(k)].push_back(j * W + i);
+            if (near[size_t(k)].empty()) continue;
+            std::array<uint64_t, 2>& known = around[size_t(k)];
+            for (int f : near[size_t(k)]) for (size_t h = 0; h < 2; h++) known[h] |= has[size_t(f)][h];
+            uint8_t yes[24][24] = {};
+            for (int j = -4; j < 20; j++) for (int i = -4; i < 20; i++) {
+                const int px = x * PX + i, py = y * PX + j;
+                if (px < 0 || py < 0 || px >= W * PX || py >= H * PX) { yes[j + 4][i + 4] = 2; continue; }
+                yes[j + 4][i + 4] = holds(known, shown(px, py));
+            }
+            uint8_t some[24][24] = {}, of[24][24] = {};     // counts along five pixels of a row
+            for (int j = 2; j < 22; j++) for (int i = 4; i < 20; i++) for (int a = -2; a <= 2; a++) { const int t = yes[j][i + a]; some[j][i] = uint8_t(some[j][i] + (t == 1)); of[j][i] = uint8_t(of[j][i] + (t < 2)); }
+            for (int j = 4; j < 20; j++) for (int i = 4; i < 20; i++) if (yes[j][i] == 1) {
+                int n = 0, m = 0;                   // a single such pixel inside a thing is still the thing
+                for (int b = -2; b <= 2; b++) { n += some[j + b][i]; m += of[j + b][i]; }
+                if (n * 100 >= m * 64) earth[size_t((y * PX + j - 4) * 1024 + x * PX + i - 4)] = 1;
+            }
+        }
+        // From the open floor inwards; each stretch has to look like some floor nearby, not only share its colours.
+        std::vector<uint8_t> been(1024 * 1024, 0);
+        std::vector<int> touched;
+        for (int k : work) {
+            const int x = k % W, y = k / W;
+            for (int e = 0; e < 64; e++) {
+                const int s = e % 16, side = e / 16;
+                const int px = x * PX + (side == 0 ? 0 : side == 1 ? 15 : s), py = y * PX + (side == 2 ? 0 : side == 3 ? 15 : s);
+                const int nx = x - (side == 0) + (side == 1), ny = y - (side == 2) + (side == 3);
+                if (!in(nx, ny) || !openFloor(nx, ny) || std::fabs(at(nx, ny).level - at(x, y).level) > 4) continue;
+                const size_t p0 = size_t(py * 1024 + px);
+                if (!earth[p0] || been[p0]) continue;
+                std::vector<int> todo{int(p0)}, all;
+                been[p0] = 1;
+                while (!todo.empty()) {
+                    const int p = todo.back(); todo.pop_back(); all.push_back(p);
+                    for (int d = 0; d < 4; d++) {
+                        const int i = p % 1024 + (d == 0) - (d == 1), j = p / 1024 + (d == 2) - (d == 3);
+                        if (i < 0 || j < 0 || i >= W * PX || j >= H * PX) continue;
+                        const size_t n = size_t(j * 1024 + i);
+                        if (earth[n] && !been[n] && may[size_t((j / PX) * W + i / PX)]) { been[n] = 1; todo.push_back(int(n)); }
+                    }
+                }
+                int tones[128] = {};
+                for (int p : all) { const int t = shown(p % 1024, p / 1024); if (t >= 0) tones[t]++; }
+                float best = 0;
+                for (int f : near[size_t(k)]) {
+                    float like = 0;
+                    for (auto& m : made[size_t(f)]) like += std::min(m.second, float(tones[m.first]) / float(all.size()));
+                    best = std::max(best, like);
+                }
+                if (all.size() >= 24 && best < 0.62f) continue;
+                for (int p : all) {
+                    const int i = p % 1024, j = p / 1024;
+                    const size_t t = size_t((j >> 3) * 128 + (i >> 3));
+                    soil[size_t(p)] = out->part[t];
+                    touched.push_back((j / PX) * W + i / PX);
+                }
+            }
+        }
+        // Right at the outline the ground thins out: up to three more pixels of its colours.
+        for (int pass = 0; pass < 3; pass++) {
+            std::vector<int> more;
+            std::sort(touched.begin(), touched.end());
+            touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+            for (int k : touched) for (int e = 0; e < 256; e++) {
+                const int px = k % W * PX + e % 16, py = k / W * PX + e / 16;
+                if (soil[size_t(py * 1024 + px)]) continue;
+                bool beside = false;
+                for (int d = 0; d < 4; d++) {
+                    const int i = px + (d == 0) - (d == 1), j = py + (d == 2) - (d == 3);
+                    beside |= i >= 0 && j >= 0 && i < W * PX && j < H * PX && soil[size_t(j * 1024 + i)];
+                }
+                if (!beside) continue;
+                const bool ground = holds(around[size_t(k)], shown(px, py));
+                if (ground) more.push_back(py * 1024 + px);
+            }
+            for (int p : more) soil[size_t(p)] = out->part[size_t((p / 1024 >> 3) * 128 + (p % 1024 >> 3))];
+        }
+        // Leftover specks of a few pixels lie on the ground as well.
+        std::sort(touched.begin(), touched.end());
+        touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+        std::fill(been.begin(), been.end(), 0);
+        auto stands = [&](int px, int py) {
+            const size_t t = size_t((py >> 3) * 128 + (px >> 3)), p = size_t(py * 1024 + px);
+            for (int l = 0; l < 2; l++) if ((out->part[t] >> l & 1) && !(soil[p] >> l & 1) && color(px, py, l) >= 0) return true;
+            return false;
+        };
+        for (int k : touched) for (int e = 0; e < 256; e++) {
+            const int px = k % W * PX + e % 16, py = k / W * PX + e / 16;
+            if (been[size_t(py * 1024 + px)] || !stands(px, py)) continue;
+            std::vector<int> todo{py * 1024 + px}, all;
+            been[size_t(py * 1024 + px)] = 1;
+            while (!todo.empty()) {
+                const int p = todo.back(); todo.pop_back(); all.push_back(p);
+                for (int d = 0; d < 4; d++) {
+                    const int i = p % 1024 + (d == 0) - (d == 1), j = p / 1024 + (d == 2) - (d == 3);
+                    if (i < 0 || j < 0 || i >= W * PX || j >= H * PX || been[size_t(j * 1024 + i)] || !stands(i, j)) continue;
+                    been[size_t(j * 1024 + i)] = 1; todo.push_back(j * 1024 + i);
+                }
+            }
+            if (all.size() < 40) for (int p : all) {
+                const int n = (p / 1024 / PX) * W + p % 1024 / PX;
+                if (may[size_t(n)]) soil[size_t(p)] = out->part[size_t((p / 1024 >> 3) * 128 + (p % 1024 >> 3))];
+            }
+        }
+        for (int k : touched) standing(k % W, k / W);
+
+        // A closed block whose picture runs on into blocks one can walk over is part of something that lies on the
+        // ground, such as a root or a crack: it lies there too.
+        std::vector<uint8_t> seen(size_t(W * H), 0);
+        for (int k0 : work) if (!seen[size_t(k0)] && cells[size_t(k0)].object) {
+            std::vector<int> todo{k0}, all;
+            seen[size_t(k0)] = 1;
+            bool only = true;
+            int rim = 0, on = 0, over = 0;
+            while (!todo.empty()) {
+                const int k = todo.back(); todo.pop_back(); all.push_back(k);
+                const int x = k % W, y = k / W;
+                only &= may[size_t(k)] != 0;
+                over += at(x, y).over;
+                for (int d = 0; d < 4; d++) {
+                    const int dx = (d == 0) - (d == 1), dy = (d == 2) - (d == 3), i = x + dx, j = y + dy;
+                    if (!in(i, j)) continue;
+                    if (at(i, j).object) { if (!seen[size_t(j * W + i)]) { seen[size_t(j * W + i)] = 1; todo.push_back(j * W + i); } continue; }
+                    if (!openFloor(i, j)) continue;
+                    for (int e = 0; e < PX; e++) {
+                        const int px = x * PX + (dx > 0 ? 15 : dx < 0 ? 0 : e), py = y * PX + (dy > 0 ? 15 : dy < 0 ? 0 : e);
+                        if (!stands(px, py)) continue;
+                        rim++;
+                        const int mine = shown(px, py), next = shown(px + dx, py + dy);
+                        if (next < 0 || mine < 0) continue;
+                        const bool ground = holds(around[size_t(k)], next);      // the floor's colour, not the thing's
+                        const int one = colors[mine], two = colors[next];
+                        const int far = std::abs((one & 31) - (two & 31)) + std::abs((one >> 5 & 31) - (two >> 5 & 31)) + std::abs((one >> 10 & 31) - (two >> 10 & 31));
+                        on += !ground && far <= 14;
+                    }
+                }
+            }
+            if (!only || over * 3 > int(all.size()) || all.size() > 40 || rim < 6 || on * 100 < rim * 30) continue;
+            for (int k : all) {
+                Cell& c = cells[size_t(k)];
+                for (int q = 0; q < 4; q++) out->part[size_t((k / W * 2 + q / 2) * 128 + k % W * 2 + (q & 1))] = 0;
+                c.object = c.holes = c.over = false; c.ground = true;
+            }
+        }
+    }
     // ---- pools and pits: a wall between a floor and water, with the same floor again on the other side, goes down ----
     struct Pit { std::vector<int> cells; int rows = 0; float rim = 0; int art = -1; };
     std::vector<Pit> pits;
@@ -395,7 +627,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     }
     auto pixel = [&](int px, int py) {
         const size_t t = size_t((py >> 3) * 128 + (px >> 3));
-        for (int l = 0; l < 2; l++) if (out->part[t] >> l & 1) {
+        for (int l = 0; l < 2; l++) if ((out->part[t] >> l & 1) && !(soil[size_t(py * 1024 + px)] >> l & 1)) {
             const int word = out->words[t * 2 + size_t(l)], n = word & 0x3FF;
             const int i = word & 0x4000 ? 7 - (px & 7) : px & 7, j = word & 0x8000 ? 7 - (py & 7) : py & 7;
             if (tiles[((n >> 5) * 8 + j) * 256 + (n & 31) * 8 + i]) return true;
@@ -741,6 +973,9 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         v.insert(v.begin() + long(out->standing), under.begin(), under.end());
         out->standing += under.size();
     }
+    // For the drawing: which layers stand, for every pixel.
+    out->mask.resize(1024 * 1024);
+    for (size_t y = 0; y < 1024; y++) for (size_t x = 0; x < 1024; x++) out->mask[y * 1024 + x] = uint8_t(out->part[(y >> 3) * 128 + (x >> 3)] & ~soil[y * 1024 + x]);
     return out;
 }
 
@@ -855,7 +1090,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     const bool again = recheck_ > 0 && --recheck_ == 0;
 
     // The scene itself. Tiles may arrive after the map, so it is worked out again a little later.
-    if (!map_ || (field && (sinceChange_ == 0 || sinceChange_ == 12 || sinceChange_ == 60 || sinceChange_ == 150 || again))) {
+    if (!map_ || (field && (sinceChange_ == 0 || sinceChange_ == 12 || sinceChange_ == 60 || sinceChange_ == 150 || again || (map_->dim && number_ % 60 == 0)))) {
         StageInput input;
         if (!game.stageMap(r, now, input) || input.w < 1 || input.h < 1 || input.w > 64 || input.h > 64 || input.cells.size() != size_t(input.w * input.h)) { why_ = "map size"; map_.reset(); return false; }
         // Water is as solid as a wall for the game, but it lies flat: it moves by itself, or is plainly blue.
@@ -875,7 +1110,18 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
                 wet[size_t(pal * 1024 + t)] = uint8_t((moving_[size_t(t)] || deepBlue || (blue && alive >= 6)) | blue << 1);
             }
         }
-        map_ = build(input, tiles_.data(), wet.data(), tone.data());
+        // Often nothing is new since the last time. What moves by itself does not count.
+        uint64_t mark = 1469598103934665603ull;
+        auto mix = [&](uint64_t k) { mark = (mark ^ k) * 1099511628211ull; };
+        mix(uint64_t(input.w * 100 + input.h));
+        for (auto& c : input.cells) {
+            mix(uint64_t(uint32_t(c.a)) << 32 | uint32_t(c.b)); mix(uint64_t(c.wall) | uint64_t(c.ramp) << 1 | uint64_t(uint32_t(c.plane)) << 2 | uint64_t(uint32_t(c.hollow)) << 40);
+            for (int q = 0; q < 4; q++) mix(uint64_t(c.wa[q]) << 16 | c.wb[q]);
+        }
+        for (size_t t = 0; t < 1024; t++) if (!moving_[t]) for (size_t i = 0; i < 32; i += 8) { uint64_t k; std::memcpy(&k, &rawTiles_[t * 32 + i], 8); mix(k); }
+        for (size_t i = 0; i < 128; i++) if (!lively_[i]) mix(v->colors[i]);
+        if (!map_ || again || sinceChange_ == 0 || mark != built_) map_ = build(input, tiles_.data(), wet.data(), tone.data(), v->colors);
+        built_ = mark;
     }
     if (sinceChange_ < 1000) sinceChange_++;
     f.map = map_;

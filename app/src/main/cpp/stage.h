@@ -14,12 +14,14 @@ struct StageMap {
     int w = 0, h = 0;                              // cells of 16 pixels
     std::vector<uint16_t> words;                   // 128 x 128 pairs: first and second layer
     std::vector<uint8_t> part;                     // 128 x 128: bit 0/1: this layer belongs to a standing object
+    std::vector<uint8_t> mask;                     // the same for each of 1024 x 1024 pixels, without the ground inside a block
     std::vector<float> level;                      // height of the ground of each cell
     std::vector<float> front;                      // where the thing in a cell stands, south edge; 0: nothing
     std::vector<uint8_t> hides;                    // its picture is drawn over people
     std::vector<uint8_t> ramp;                     // stairs and slopes
     std::vector<StageVertex> verts;                // triangles; those that stand come after `standing`
     size_t standing = 0;
+    bool dim = false;                              // made while the colours were still dark
 };
 struct StageSpriteVertex { float x, y, z, u, v, kind, floor; };     // kind: palette, +8: an upper edge, +16: a side
 struct StageMark { float x, y, z; uint32_t rgb; float scale, angle; bool away; };
@@ -44,7 +46,7 @@ struct StageCell { int a = -1, b = -1; uint16_t wa[4] = {}, wb[4] = {}; bool wal
     // a, b: number of the piece of picture on the first and second layer, below 1024, and its tile words: upper left,
     // upper right, lower left, lower right. plane: height of the floor, from 1 on, only as an order.
     // hollow: 1 closed, but without a wall around it, so perhaps water; 2 a hole or water, things fall into it.
-struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; };                  // at most 64 x 64
+struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; bool mixed = false; };     // at most 64 x 64; mixed: blocks hold ground and things in one picture
 struct StageActor { int tile, wide, tall, x, y; };       // first sprite tile, size in tiles, middle and foot in the picture
 struct StageNow {
     const char* why = nullptr;                     // set: no 3D now
@@ -76,7 +78,7 @@ public:
     bool take(StageFrame& out, uint32_t& seen);    // for the drawing thread; false: nothing newer
     const char* why() const { return why_; }
 
-    static std::shared_ptr<StageMap> build(const StageInput& input, const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone);
+    static std::shared_ptr<StageMap> build(const StageInput& input, const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone, const uint16_t* colors);
 private:
     bool compose(StageGame& game, const uint8_t* r, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
     std::mutex m_;
@@ -89,6 +91,7 @@ private:
     std::vector<uint8_t> moving_;                  // tiles whose pixels change by themselves: water, lava
     std::vector<uint16_t> colors_;                 // to notice colours that change by themselves
     std::vector<uint8_t> lively_;
+    uint64_t built_ = 0;                           // what the scene was made of
     int recheck_ = 0, rechecks_ = 0;               // frames until the map is worked out again, because something began to move
     int originX_ = 0, originY_ = 0;
     int place_ = -1, sinceChange_ = 0, good_ = 0;

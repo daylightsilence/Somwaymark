@@ -32,7 +32,7 @@ vec4 tile(uint w, ivec2 p) {
 void main() {
     ivec2 q = ivec2(gl_FragCoord.xy), t = q >> 3, i = q & 7;
     uvec2 w = texelFetch(words, t, 0).rg;
-    uint s = texelFetch(part, t, 0).r;
+    uint s = texelFetch(part, q, 0).r;
     vec4 a = tile(w.r, i), b = tile(w.g, i);
     bool over = (w.g & 0x2000u) != 0u && (w.r & 0x2000u) == 0u && b.a > 0.0;    // the second layer in front
     vec4 ga = (s & 1u) == 0u ? a : vec4(0.0), gb = (s & 2u) == 0u ? b : vec4(0.0);
@@ -213,7 +213,7 @@ bool StageGl::setup() {
     if (!pBake_ || !pMap_ || !pShadow_ || !pSprite_ || !pMark_ || !pBlur_ || !pFinal_ || !pFlat_) return false;
     glActiveTexture(GL_TEXTURE0);
     tWords_ = texture(GL_RG16UI, 128, 128, GL_NEAREST);
-    tPart_ = texture(GL_R8UI, 128, 128, GL_NEAREST);
+    tPart_ = texture(GL_R8UI, 1024, 1024, GL_NEAREST);
     tTiles_ = texture(GL_R8UI, 256, 256, GL_NEAREST);
     tObjects_ = texture(GL_R8UI, 128, 256, GL_NEAREST);
     tColors_ = texture(GL_RGBA8, 256, 1, GL_NEAREST);
@@ -303,7 +303,7 @@ void StageGl::bake() {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 128, 128, GL_RG_INTEGER, GL_UNSIGNED_SHORT, m.words.data());
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glBindTexture(GL_TEXTURE_2D, tPart_);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 128, 128, GL_RED_INTEGER, GL_UNSIGNED_BYTE, m.part.data());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 1024, GL_RED_INTEGER, GL_UNSIGNED_BYTE, m.mask.data());
         glBindVertexArray(vaMap_);
         glBindBuffer(GL_ARRAY_BUFFER, vbMap_);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(m.verts.size() * sizeof(StageVertex)), m.verts.data(), GL_STATIC_DRAW);
