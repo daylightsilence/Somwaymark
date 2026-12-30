@@ -137,6 +137,193 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         c.holes = c.object && solidPixels < 250;
     }
 
+    std::vector<uint8_t> soil(1024 * 1024, 0);
+    uint8_t same[128];                              // equal colours get one number
+    for (int i = 0; i < 128; i++) { same[i] = uint8_t(i); for (int j = 0; j < i; j++) if (colors[j] == colors[i] && j % 16) { same[i] = uint8_t(j); break; } }
+    auto color = [&](int px, int py, int l) {       // number of the colour, or -1 where the layer is open
+        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
+        const int word = out->words[t * 2 + size_t(l)], n = word & 0x3FF;
+        const int i = word & 0x4000 ? 7 - (px & 7) : px & 7, j = word & 0x8000 ? 7 - (py & 7) : py & 7;
+        const int c = tiles[((n >> 5) * 8 + j) * 256 + (n & 31) * 8 + i];
+        return c ? int(same[(word >> 10 & 7) * 16 + c]) : -1;
+    };
+    auto look = [&](int px, int py) {               // the pixel one sees, of either layer
+        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
+        const int a = color(px, py, 0), b = color(px, py, 1);
+        const bool over = (out->words[t * 2 + 1] & 0x2000) && !(out->words[t * 2] & 0x2000);
+        return over ? (b >= 0 ? b : a) : (a >= 0 ? a : b);
+    };
+    // While the screen is still dark every colour looks alike, and nothing can be said about them.
+    int bright = 0;
+    for (int i = 0; i < 128; i++) bright += i % 16 && (colors[i] & 31) + (colors[i] >> 5 & 31) + (colors[i] >> 10 & 31) >= 42;
+    const bool lit = bright >= 5;
+    out->dim = input.mixed && !lit;
+    bool indoors = false, natural = false;          // rooms in the dark; or a landscape, most of which one cannot enter
+    std::vector<uint8_t> night(size_t(W * H), 0);   // black all over: the dark around rooms, drawn like a wall
+    struct Sheet { std::vector<int> cells; float high; };
+    std::vector<Sheet> sheets;
+    std::vector<int> sheetOf(size_t(W * H), -1);
+    auto flat = [&](int x, int y) {
+        Cell& c = at(x, y);
+        for (int q = 0; q < 4; q++) out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))] = 0;
+        c.object = c.over = c.holes = c.low = false; c.ground = c.in;
+    };
+    if (input.mixed && lit) {
+        std::vector<int> black(size_t(W * H), 0);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (at(x, y).in) for (int e = 0; e < 256; e++) {
+            const int k = look(x * PX + e % 16, y * PX + e / 16);
+            const int c = k < 0 ? 0 : colors[k];
+            black[size_t(y * W + x)] += (c & 31) + (c >> 5 & 31) + (c >> 10 & 31) <= 5;
+        }
+        std::vector<uint8_t> been(size_t(W * H), 0);
+        auto spread = [&](int from, const std::function<bool(int)>& same) {
+            std::vector<int> todo{from}, all;
+            been[size_t(from)] = 1;
+            while (!todo.empty()) {
+                const int k = todo.back(); todo.pop_back(); all.push_back(k);
+                for (int d = 0; d < 4; d++) {
+                    const int x = k % W + (d == 0) - (d == 1), y = k / W + (d == 2) - (d == 3);
+                    if (in(x, y) && !been[size_t(y * W + x)] && same(y * W + x)) { been[size_t(y * W + x)] = 1; todo.push_back(y * W + x); }
+                }
+            }
+            return all;
+        };
+        for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && black[size_t(i)] >= 240) {
+            const auto all = spread(i, [&](int k) { return black[size_t(k)] >= 240; });
+            if (all.size() >= 5) for (int k : all) night[size_t(k)] = 1;
+        }
+        {
+            int dim = 0, there = 0, shut = 0;
+            for (int i = 0; i < W * H; i++) { dim += night[size_t(i)]; there += cells[size_t(i)].in; shut += cells[size_t(i)].in && input.cells[size_t(i / W * input.w + i % W)].closed; }
+            indoors = dim * 100 > there * 6; natural = shut * 100 > there * 12;
+        }
+        auto dark = [&](int x, int y) { return !in(x, y) || night[size_t(y * W + x)] || black[size_t(y * W + x)] >= 235 || !at(x, y).in; };
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (indoors && night[size_t(y * W + x)]) flat(x, y);
+        // The edge of a room against it: above a wall it is the top of that wall, anywhere else a line on the ground.
+        std::vector<int> above(size_t(W * H), 0);       // rows above the wall itself
+        for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) {
+            const Cell& c = at(x, y);
+            const int n = black[size_t(y * W + x)];
+            if (!indoors || !c.object || n < 20) continue;
+            bool beside = false;
+            for (int d = 0; d < 9; d++) beside |= d != 4 && dark(x + d % 3 - 1, y + d / 3 - 1);
+            const bool top = in(x, y + 1) && at(x, y + 1).object && at(x, y + 1).wall && c.wall && above[size_t((y + 1) * W + x)] < 2;
+            if (n >= 90 && top) above[size_t(y * W + x)] = above[size_t((y + 1) * W + x)] + 1;
+            bool arch = c.walk;                      // over a way through a wall
+            for (int side = -1; side <= 1 && arch; side += 2) {
+                bool wall = false;
+                for (int i = 1; i <= 3 && !wall; i++) wall = in(x + side * i, y) && at(x + side * i, y).object && at(x + side * i, y).wall && black[size_t(y * W + x + side * i)] < 160;
+                arch = wall;
+            }
+            if (beside && !top && !arch && (c.walk || n >= 90)) flat(x, y);
+        }
+
+        // The long wall at the side of a room runs away from the eye, so it is not as tall as it is drawn.
+        if (indoors) {
+            std::vector<int> foot(size_t(W * H), 0);        // rows of wall that end here
+            for (int x = 0; x < W; x++) for (int y = 0; y < H; y++) if (at(x, y).object && at(x, y).wall && (y + 1 >= H || !at(x, y + 1).object || !at(x, y + 1).wall)) {
+                int n = 0;
+                while (y - n >= 0 && at(x, y - n).object && at(x, y - n).wall) n++;
+                foot[size_t(y * W + x)] = n;
+            }
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (foot[size_t(y * W + x)] >= 7) {
+                int wide = 1;
+                for (int d = -1; d <= 1; d += 2) for (int i = x + d, j = y; i >= 0 && i < W; i += d) {
+                    int next = -1;                  // a crate or a pillar before it moves the foot by a row
+                    for (int k : {j, j - 1, j + 1}) if (next < 0 && in(i, k) && foot[size_t(k * W + i)] >= 4) next = k;
+                    if (next < 0) break;
+                    j = next; wide++;
+                }
+                if (wide < 3) for (int k = 0; k < foot[size_t(y * W + x)]; k++) flat(x, y - k);
+            }
+        }
+
+        // Rock and water outside: closed ground, drawn on the same layer as the floor, with open floor behind it. The
+        // trunks of a wood are closed in the same way, but behind them there is only their own foliage.
+        std::fill(been.begin(), been.end(), 0);
+        auto rock = [&](int k) {
+            const Cell& c = cells[size_t(k)];
+            if (!c.wall || c.over || !c.in) return false;
+            for (int q = 0; q < 4; q++) if (std::max(filled(c.a[q]), filled(c.b[q])) < 64) return false;
+            return true;
+        };
+        for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && rock(i) && input.cells[size_t(i / W * input.w + i % W)].closed) {
+            const auto all = spread(i, rock);
+            int shut = 0, tops = 0, leaves = 0, steps = 0;
+            for (int k : all) {
+                shut += input.cells[size_t(k / W * input.w + k % W)].closed;
+                if (k < W) { tops++; continue; }
+                if (rock(k - W)) continue;
+                tops++;
+                const Cell& n = cells[size_t(k - W)];
+                bool front = false;                 // foliage of its own, not of a tree that stands before it
+                for (int q = 0; q < 4; q++) front |= (n.a[q] & 0x2000) && filled(n.a[q]);
+                leaves += n.over && front;
+                // Between a higher and a lower floor it is the wall that holds the higher one up.
+                int y = k / W;
+                while (y < H && at(k % W, y).wall) y++;
+                steps += n.walk && !n.ramp && y < H && at(k % W, y).walk && (at(k % W, y).ramp || at(k % W, y).plane < n.plane);
+            }
+            if (int(all.size()) >= (natural ? 5 : 8) && shut * 2 > int(all.size()) && leaves * 2 < tops && steps * 4 < tops) for (int k : all) flat(k % W, k / W);
+        }
+
+        // Single blocks at its edge belong to it.
+        auto edges = [&](bool late) {
+        if (natural) for (int pass = 0; pass < 4; pass++) {
+            std::vector<int> more;
+            for (int k = 0; k < W * H; k++) if (cells[size_t(k)].object && rock(k) && !(late && input.cells[size_t(k / W * input.w + k % W)].closed)) for (int d = 0; d < 4; d++) {
+                const int x = k % W + (d == 0) - (d == 1), y = k / W + (d == 2) - (d == 3);
+                if (in(x, y) && at(x, y).in && at(x, y).wall && !at(x, y).object && !(pool[size_t(y * W + x)]) && sheetOf[size_t(y * W + x)] < 0) { more.push_back(k); break; }
+            }
+            for (int k : more) flat(k % W, k / W);
+        }
+        };
+        edges(false);
+
+        // A large roof of leaves lies above the ground as one sheet, as high as the trunks below it are tall.
+        std::fill(been.begin(), been.end(), 0);
+        auto leaf = [&](int k) { const Cell& c = cells[size_t(k)]; return c.object && c.over; };
+        for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && leaf(i)) {
+            const auto all = spread(i, leaf);
+            int x0 = W, x1 = 0, y0 = H, y1 = 0, shut = 0;
+            for (int k : all) { x0 = std::min(x0, k % W); x1 = std::max(x1, k % W); y0 = std::min(y0, k / W); y1 = std::max(y1, k / W); shut += input.cells[size_t(k / W * input.w + k % W)].closed; }
+            std::vector<int> tall;
+            for (int k : all) {
+                int n = 0;
+                for (int y = k / W + 1; in(k % W, y) && at(k % W, y).object && !at(k % W, y).over && n < 6; y++) n++;
+                if (n) tall.push_back(n);
+            }
+            // A single tree stands on its trunk; without one, or in a wood, it is seen from above.
+            const bool alone = all.size() < 30 || (x1 - x0 < 6 && y1 - y0 < 6);
+            int house = 0;                              // cells that go on into something upright, like the eaves of a roof
+            for (int k : all) for (int side = -1; side <= 1; side += 2) {
+                const int x = k % W + side;
+                if (in(x, k / W) && at(x, k / W).object && !at(x, k / W).over) { house++; break; }
+            }
+            // Edges of rock and the straight planks of a bridge also cover people at times. They stay where they are drawn.
+            if (natural && house * 3 < int(all.size()) && ((tall.empty() && (all.size() < 10 || x1 - x0 <= 1)) || (y1 - y0 <= 4 && x1 - x0 >= 3 && int(all.size()) * 100 >= (x1 - x0 + 1) * (y1 - y0 + 1) * 70 && tall.size() * 4 < all.size()))) { for (int k : all) flat(k % W, k / W); continue; }
+            if (all.size() < 6 || shut * 3 < int(all.size()) || (alone && (!natural || tall.size() >= 2 || house * 3 >= int(all.size())))) continue;
+            Sheet s;
+            s.cells = all; s.high = 32;
+            if (tall.size() >= 4) { std::nth_element(tall.begin(), tall.begin() + long(tall.size() / 2), tall.end()); s.high = float(std::max(2, std::min(4, tall[tall.size() / 2])) * PX); }
+            for (int k : all) sheetOf[size_t(k)] = int(sheets.size());
+            sheets.push_back(s);
+        }
+        edges(true);
+        for (auto& s : sheets) for (int k : s.cells) {
+            Cell& c = cells[size_t(k)];
+            // Only the layer in front is foliage; what is under it stays below.
+            c.object = c.over = c.holes = false; c.ground = true;
+            for (int q = 0; q < 4; q++) {
+                const size_t t = size_t((k / W * 2 + q / 2) * 128 + k % W * 2 + (q & 1));
+                uint8_t p = 0;
+                if (c.a[q] & 0x2000) p |= 1;
+                if (c.b[q] & 0x2000) p |= 2;
+                out->part[t] = uint8_t(out->part[t] & p);
+            }
+        }
+    }
+
     // A doorway one can walk into belongs to its wall: the same colours, wall above and on both sides, and
     // a piece of the picture that is not used as floor elsewhere.
     for (int y = 1; y < H; y++) for (int x = 1; x + 1 < W; x++) {
@@ -230,22 +417,6 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     // ---- blocks that hold both a thing and the ground around it ----
     // The game closes whole blocks of 16 x 16. Where the ground's own picture runs on into a closed block, those
     // pixels stay on the ground, and only the rest stands. soil: per pixel, bit 0/1: that layer's pixel is ground.
-    std::vector<uint8_t> soil(1024 * 1024, 0);
-    uint8_t same[128];                              // equal colours get one number
-    for (int i = 0; i < 128; i++) { same[i] = uint8_t(i); for (int j = 0; j < i; j++) if (colors[j] == colors[i] && j % 16) { same[i] = uint8_t(j); break; } }
-    auto color = [&](int px, int py, int l) {       // number of the colour, or -1 where the layer is open
-        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
-        const int word = out->words[t * 2 + size_t(l)], n = word & 0x3FF;
-        const int i = word & 0x4000 ? 7 - (px & 7) : px & 7, j = word & 0x8000 ? 7 - (py & 7) : py & 7;
-        const int c = tiles[((n >> 5) * 8 + j) * 256 + (n & 31) * 8 + i];
-        return c ? int(same[(word >> 10 & 7) * 16 + c]) : -1;
-    };
-    auto look = [&](int px, int py) {               // the pixel one sees, of either layer
-        const size_t t = size_t((py >> 3) * 128 + (px >> 3));
-        const int a = color(px, py, 0), b = color(px, py, 1);
-        const bool over = (out->words[t * 2 + 1] & 0x2000) && !(out->words[t * 2] & 0x2000);
-        return over ? (b >= 0 ? b : a) : (a >= 0 ? a : b);
-    };
     auto standing = [&](int x, int y) {             // what is left of a block, after some of it turned out to be ground
         Cell& c = at(x, y);
         int pixels = 0, votes[8] = {};
@@ -271,10 +442,6 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     };
     if (input.mixed) {
         // While the screen is still dark every colour looks alike, and nothing can be said.
-        int light = 0;
-        for (int i = 0; i < 128; i++) light += (colors[i] & 31) + (colors[i] >> 5 & 31) + (colors[i] >> 10 & 31);
-        const bool lit = light > 128 * 9;
-        out->dim = !lit;
         // A block below higher ground is its wall; the ground at its upper edge belongs up there.
         std::vector<uint8_t> may(size_t(W * H), 0);
         for (int x = 0; x < W; x++) {
@@ -288,7 +455,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                     const int p = out->part[size_t((y * 2 + q / 2) * 128 + x * 2 + (q & 1))];
                     full = ((p & 1) && filled(c.a[q]) == 64) || ((p & 2) && filled(c.b[q]) == 64);
                 }
-                may[size_t(y * W + x)] = lit && full && c.wall && !c.door && above <= c.level + 4;
+                may[size_t(y * W + x)] = lit && !indoors && full && c.wall && !c.door && above <= c.level + 4;
             }
         }
         std::vector<int8_t> image(size_t(W * PX) * size_t(H * PX));
@@ -442,7 +609,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                     const int dx = (d == 0) - (d == 1), dy = (d == 2) - (d == 3), i = x + dx, j = y + dy;
                     if (!in(i, j)) continue;
                     if (at(i, j).object) { if (!seen[size_t(j * W + i)]) { seen[size_t(j * W + i)] = 1; todo.push_back(j * W + i); } continue; }
-                    if (!openFloor(i, j)) continue;
+                    if (!openFloor(i, j) && !(natural && at(i, j).in)) continue;
                     for (int e = 0; e < PX; e++) {
                         const int px = x * PX + (dx > 0 ? 15 : dx < 0 ? 0 : e), py = y * PX + (dy > 0 ? 15 : dy < 0 ? 0 : e);
                         if (!stands(px, py)) continue;
@@ -522,7 +689,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     {
         std::vector<uint8_t> been(1024 * 1024, 0);
         auto stands = [&](int px, int py, int l) {
-            return (out->part[size_t((py >> 3) * 128 + (px >> 3))] >> l & 1) && !(soil[size_t(py * 1024 + px)] >> l & 1) && color(px, py, l) >= 0;
+            return color(px, py, l) >= 0;
         };
         for (int l = 0; l < 2; l++) for (int cy = 0; cy < H; cy++) for (int cx = 0; cx < W; cx++) {
             if (!at(cx, cy).object) continue;
@@ -576,7 +743,11 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                         const int p = out->part[size_t((j * 2 + q / 2) * 128 + i * 2 + (q & 1))];
                         mine |= p >> l & 1; other |= (p >> (1 - l) & 1) && filled(l ? c.a[q] : c.b[q]);
                     }
-                    if (!mine) continue;
+                    if (!mine) {
+                        bool any = false;
+                        for (int q = 0; q < 4; q++) if (filled(l ? c.b[q] : c.a[q])) { out->part[size_t((j * 2 + q / 2) * 128 + i * 2 + (q & 1))] |= uint8_t(1 << l); any = true; }
+                        if (!any) continue;
+                    }
                     bedCell[size_t(j * W + i)] = 1;
                     if (!other) { c.object = c.over = c.holes = false; c.ground = true; }
                 }
@@ -690,6 +861,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         const int step = north && north->walk ? int(std::lround((north->level - r.z) / PX)) : 0;
         r.flush = step > 0;
         if (step > 0) r.tall = std::min(n, step);
+        else if ((north && night[size_t((r.top - 1) * W + x)]) || (indoors && n >= 4 && n <= 10 && at(x, y).wall)) r.tall = n;
         else if (ragged[size_t(r.bottom * W + x)]) r.tall = std::min(n, 8);
         else while (r.tall < n && r.tall < 8) {
             const Cell& c = at(x, r.bottom - r.tall);
@@ -846,8 +1018,8 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         const int t = tall[tall.size() / 2];
         for (auto* o : strip) {
             const int n = o->bottom - o->top + 1;
-            if (thin * 2 > strip.size()) { if (n <= 8) o->tall = n; } else o->tall = std::min(n, t);
-            o->thin = o->tall == n && thin * 2 > strip.size();
+            if (thin * 2 > strip.size() || (indoors && strip.size() >= 4)) { if (n <= 10) o->tall = n; } else o->tall = std::min(n, t);
+            o->thin = o->tall == n && (thin * 2 > strip.size() || (indoors && strip.size() >= 4));
         }
     }
     // ...and what hangs over, like the sides of a tree top or the eaves of a roof, stands where the rest does.
@@ -958,6 +1130,36 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             }
         }
     }
+    // Sheets of leaves, with a rim that follows their outline.
+    for (size_t n = 0; n < sheets.size(); n++) {
+        const float z = sheets[n].high, THICK = 11;
+        auto leafy = [&](int px, int py) {
+            if (px < 0 || py < 0 || px >= W * PX || py >= H * PX) return true;
+            return sheetOf[size_t((py / PX) * W + px / PX)] == int(n) && pixel(px, py);
+        };
+        for (int k : sheets[n].cells) {
+            const int x = k % W, y = k / W;
+            const float X = float(x * PX), Y = float(y * PX), l = at(x, y).level + z;
+            out->front[size_t(k)] = Y + PX + l; out->hides[size_t(k)] = 1;
+            quad({X, Y + l, l, X, Y, 1, STAGE_OBJECT}, {X + PX, Y + l, l, X + PX, Y, 1, STAGE_OBJECT}, {X + PX, Y + PX + l, l, X + PX, Y + PX, 1, STAGE_OBJECT}, {X, Y + PX + l, l, X, Y + PX, 1, STAGE_OBJECT});
+            for (int side = 0; side < 4; side++) for (int row = 0; row < PX; row++) for (int i = 0, from = -1; i <= PX; i++) {
+                const bool across = side < 2;                // 0 south, 1 north, 2 east, 3 west
+                const int px = x * PX + (across ? i : row), py = y * PX + (across ? row : i);
+                const bool edge = i < PX && pixel(px, py) && !leafy(px + (side == 2) - (side == 3), py + (side == 0) - (side == 1));
+                if (edge && from < 0) from = i;
+                if (edge || from < 0) continue;
+                const float a = float(from), b = float(i), r = float(row);
+                from = -1;
+                if (across) {
+                    const float yy = Y + r + (side ? 0 : 1) + l, V = Y + r + 0.5f, s = side ? 0.45f : 0.66f;
+                    quad({X + a, yy, l, X + a, V, s, STAGE_OBJECT}, {X + b, yy, l, X + b, V, s, STAGE_OBJECT}, {X + b, yy, l - THICK, X + b, V, s * 0.7f, STAGE_OBJECT}, {X + a, yy, l - THICK, X + a, V, s * 0.7f, STAGE_OBJECT});
+                } else {
+                    const float xx = X + r + (side == 2 ? 1 : 0), U = X + r + 0.5f;
+                    quad({xx, Y + a + l, l, U, Y + a, 0.58f, STAGE_OBJECT}, {xx, Y + b + l, l, U, Y + b, 0.58f, STAGE_OBJECT}, {xx, Y + b + l, l - THICK, U, Y + b, 0.42f, STAGE_OBJECT}, {xx, Y + a + l, l - THICK, U, Y + a, 0.42f, STAGE_OBJECT});
+                }
+            }
+        }
+    }
     // ---- floor that is missing: under things that stand, and holes in the picture ----
     // Copied from the nearest real floor. An even distance keeps patterns of two tiles, like bricks, in step.
     {
@@ -973,7 +1175,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             }
             const bool common = (chipA[n] >= 0 && used[0][size_t(chipA[n])] > 2 && filled(c.a[0]) == 64) || (chipB[n] >= 0 && used[1][size_t(chipB[n])] > 2);
             floor[n] = full == 4 && c.walk && !c.object && !c.ramp && common;
-            hole[n] = full < 4 && (c.object || bedCell[n] || some > 0 || !c.in);
+            hole[n] = full < 4 && (c.object || bedCell[n] || sheetOf[n] >= 0 || some > 0 || !c.in);
         }
         std::vector<StageVertex> under;
         auto patch = [&](int x, float z, float top, int sx, int sy) {

@@ -697,6 +697,8 @@ void Chrono::stageNow(const uint8_t* r, int known, StageNow& n) {
 bool Chrono::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
     const int w1 = r[0xBCB], h1 = r[0xBCD], w2 = r[0xBCF], h2 = r[0xBD1];
     in.w = std::max(w1, w2); in.h = std::max(h1, h2);
+    // The world is where both layers are. A larger one holds other things beyond that.
+    if (std::min(w1, w2) >= 16 && std::min(h1, h2) >= 14) { in.w = std::min(w1, w2); in.h = std::min(h1, h2); }
     if (in.w > 64 || in.h > 64) return false;
     in.cells.resize(size_t(in.w * in.h));
     in.mixed = true;
@@ -707,6 +709,14 @@ bool Chrono::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
         StageCell& c = in.cells[size_t(y * in.w + x)];
         const int p = r[0x30C0 + i], shape = p >> 2 & 0x1F;
         c.plane = r[0x7040 + i] & 3;
+        // Shapes from 2 on close only part of a block, on either side of it.
+        const bool part = shape > 1 && c.plane == 0;
+        if (part) for (int d = 0; d < 4; d++) {
+            const int nx = x + (d == 0) - (d == 1), ny = y + (d == 2) - (d == 3);
+            const int other = nx < 0 || ny < 0 || nx >= in.w || ny >= in.h ? 0 : r[0x7040 + size_t(ny * 256 + nx)] & 3;
+            if (other) { c.plane = other; break; }
+        }
+        c.closed = c.plane == 0;
         c.wall = shape == 1 || c.plane == 0;
         c.ramp = c.plane == 3 || shape == 0x16 || shape == 0x17 || shape == 0x1E;
         if (x < w1 && y < h1) c.a = r[0x3000 + i] | (p & 1) << 8;
