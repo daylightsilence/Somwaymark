@@ -39,7 +39,7 @@ struct StageFrame {
     float bright = 1, addBg[3] = {}, halfBg = 1, addObj[3] = {}, halfObj = 1;
     float camX = 0, camY = 0, focusX = 0, focusY = 0, focusZ = 0;
     std::vector<StageSpriteVertex> sprites;        // triangles; the fronts, then from `edges` on what gives them depth
-    size_t edges = 0;
+    size_t edges = 0, tops = 0;                    // from `tops` on: over everything else, like the numbers of a fight
     std::vector<StageMark> marks;
     std::vector<uint32_t> flat;                    // 256 x 224, RGBA: text and panels, drawn on top
     bool anyFlat = false;
@@ -51,7 +51,7 @@ struct StageCell { int a = -1, b = -1; uint16_t wa[4] = {}, wb[4] = {}; bool wal
     // upper right, lower left, lower right. plane: height of the floor, from 1 on, only as an order.
     // hollow: 1 closed, but without a wall around it, so perhaps water; 2 a hole or water, things fall into it.
     // closed: no part of the world one can be in, such as rock, water, or the inside of a wood.
-struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; bool mixed = false, flat = false, dusk = false; };     // at most 64 x 64; mixed: blocks hold ground and things in one picture; flat: nothing stands; dusk: the dark around its rooms has a colour
+struct StageInput { int w = 0, h = 0; std::vector<StageCell> cells; bool mixed = false, flat = false, dusk = false, rocky = false; };     // at most 64 x 64; mixed: blocks hold ground and things in one picture; flat: nothing stands; dusk: the dark around its rooms has a colour; rocky: closed ground lies flat even in the dark
 struct StageActor { int tile, wide, tall, x, y, id = 0; };       // first sprite tile, size in tiles, middle and foot in the picture
 struct StageNow {
     const char* why = nullptr;                     // set: no 3D now
@@ -62,6 +62,7 @@ struct StageNow {
     int originX = 0, originY = 0;                  // first cell of the input, for maps larger than 64 x 64
     bool lead = false;
     float leadX = 0, leadY = 0;
+    bool apart = false;                            // the second layer moves by itself here, now or later
     bool under = false;                            // the second layer lies far below and may lag behind a little
     int third = 0;                                 // third layer: 0 text, 1 mist or light, 2 mist with text in front
     std::vector<StageActor> actors;
@@ -109,6 +110,7 @@ private:
     int third_ = 0;
     struct Known { int id; float x, y, z; int hidden, below; bool shown, placed; };      // people and things of the last picture
     std::vector<Known> people_;
+    std::vector<StageActor> roster_;               // who was there when a fight began
     std::vector<StageActor> poses_[2];             // the last two frames
     std::set<int> apart_;                          // places whose second layer moves by itself
     std::shared_ptr<const StageMap> map_;

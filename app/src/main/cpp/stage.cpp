@@ -31,7 +31,7 @@ Stage& Stage::get() { static Stage s; return s; }
 void Stage::reset() {
     known_ = camKnown_ = false;
     place_ = -1; good_ = 0;
-    people_.clear(); apart_.clear(); poses_[0].clear(); poses_[1].clear();
+    people_.clear(); apart_.clear(); poses_[0].clear(); poses_[1].clear(); roster_.clear();
     map_.reset();
     std::lock_guard<std::mutex> l(m_);
     next_.on = false;
@@ -213,7 +213,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         {
             int dim = 0, there = 0, shut = 0;
             for (int i = 0; i < W * H; i++) { dim += night[size_t(i)]; there += cells[size_t(i)].in; shut += cells[size_t(i)].in && input.cells[size_t(i / W * input.w + i % W)].closed; }
-            indoors = dim * 100 > there * 6; natural = shut * 100 > there * 12;
+            indoors = dim * 100 > there * 6; natural = (!indoors || input.rocky) && shut * 100 > there * 12;
             // Green wherever one walks: a landscape as well, even where its rocks are marked like the walls of a house.
             int green = 0, open = 0;
             for (int i = 0; i < W * H; i++) if (cells[size_t(i)].walk && cells[size_t(i)].in && !cells[size_t(i)].object) {
@@ -335,7 +335,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             for (int q = 0; q < 4; q++) if (std::max(filled(c.a[q]), filled(c.b[q])) < 64) return false;
             return true;
         };
-        for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && rock(i) && (wild || input.cells[size_t(i / W * input.w + i % W)].closed)) {
+        for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && rock(i) && (!indoors || input.rocky) && (wild || input.cells[size_t(i / W * input.w + i % W)].closed)) {
             const auto all = spread(i, rock);
             int shut = 0, tops = 0, leaves = 0, steps = 0;
             for (int k : all) {
@@ -421,6 +421,25 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 out->part[t] = uint8_t(out->part[t] & p);
             }
         }
+    }
+
+    // In such rooms the gates can be opened, so their bars count as floor. A narrow piece between two walls that is no
+    // floor anywhere else is part of the wall, and so is a gap in the stones above.
+    if (indoors && input.dusk) for (int y = 1; y < H; y++) for (int x = 1; x + 1 < W; x++) {
+        const Cell& c = at(x, y);
+        if (c.object || !c.walk || !c.in || !at(x - 1, y).object) continue;
+        int to = x;
+        while (to < W && to - x < 6 && !at(to, y).object && at(to, y).walk) to++;
+        if (to >= W || to - x > 5 || !at(to, y).object) continue;
+        bool rare = true;
+        for (int i = x; i < to; i++) { const size_t n = size_t(y * W + i); rare &= chipA[n] >= 0 && walked[0][size_t(chipA[n])] <= 4 && !night[n]; }
+        rare |= to - x == 1 && in(x, y + 1) && at(x, y + 1).object;       // a single dark stone in the row on top
+        if (rare) for (int i = x; i < to; i++) {
+            Cell& o = at(i, y);
+            for (int q = 0; q < 4; q++) out->part[size_t((y * 2 + q / 2) * 128 + i * 2 + (q & 1))] |= uint8_t((filled(o.a[q]) ? 1 : 0) | (filled(o.b[q]) ? 2 : 0));
+            o.object = true; o.door = true; o.over = false; o.color = at(x - 1, y).color;
+        }
+        x = to - 1;
     }
 
     // A doorway one can walk into belongs to its wall: the same colours, wall above and on both sides, and
@@ -1582,7 +1601,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     if (field && v->bright[first] == 15) spot_ = int64_t(now.place) << 16 | (std::max(0, int(now.camX)) / 192 & 255) << 8 | (std::max(0, int(now.camY)) / 160 & 255);
 
     if (field) {
-        if (now.place != place_) { place_ = now.place; moving_.assign(1024, 0); lively_.assign(128, 0); colors_.clear(); recheck_ = rechecks_ = 0; known_ = false; camKnown_ = false; map_.reset(); raw_.clear(); people_.clear(); }
+        if (now.place != place_) { place_ = now.place; moving_.assign(1024, 0); lively_.assign(128, 0); colors_.clear(); recheck_ = rechecks_ = 0; known_ = false; camKnown_ = false; map_.reset(); raw_.clear(); people_.clear(); roster_.clear(); }
         if (v->bright[first] == 0) { why_ = "dark"; return false; }
         if (now.raw != raw_ || now.originX != originX_ || now.originY != originY_) {
             raw_.swap(now.raw);
@@ -1594,6 +1613,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     if (!known_ || (!field && !map_)) { why_ = "map not read yet"; return false; }
 
     // The second layer must lie on the first; a sky that moves by itself has no place in the scene yet.
+    if (field && now.apart) apart_.insert(now.place);
     if (field && !now.under && (wrap(v->h1[first] - v->h2[first], 256) || wrap(v->v1[first] - v->v2[first], 256))) apart_.insert(now.place);
     // Once is enough: going back and forth between both ways of drawing in one place would only irritate.
     if (field && apart_.count(now.place)) { why_ = "layers move apart here"; return false; }
@@ -1726,13 +1746,35 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
         p.tile = o[2] | (o[3] & 1) << 8; p.palette = o[3] >> 1 & 7; p.flip = o[3] >> 6; p.owner = -1; p.level = o[3] >> 4 & 3;
         parts.push_back(p);
     }
+    // In a fight the game keeps its list of figures elsewhere, but each one still has the tiles it had before.
+    const bool fight = !field && !roster_.empty();
+    if (field) {
+        std::vector<StageActor> all;
+        for (auto& a : now.actors) if (a.x > -40 && a.x < 296 && a.y > -8 && a.y < 290 && std::none_of(all.begin(), all.end(), [&](const StageActor& o) { return o.tile == a.tile; })) all.push_back(a);
+        for (auto& o : roster_) if (std::none_of(all.begin(), all.end(), [&](const StageActor& a) { return a.tile == o.tile; }) && std::any_of(now.actors.begin(), now.actors.end(), [&](const StageActor& a) { return a.tile == o.tile && a.id == o.id; })) all.push_back(o);
+        roster_.swap(all);
+    } else if (fight) {
+        now.actors.clear();
+        for (auto& a : roster_) {
+            int bottom = -1000, left = 1000, right = -1000;
+            for (auto& p : parts) if (p.owner < 0 && p.tile >= std::max(8, a.tile) && p.tile < a.tile + 16 && std::none_of(roster_.begin(), roster_.end(), [&](const StageActor& o) { return o.tile > a.tile && o.tile <= p.tile; })) {
+                p.owner = int(now.actors.size());
+                bottom = std::max(bottom, p.y + p.size); left = std::min(left, p.x); right = std::max(right, p.x + p.size);
+            }
+            if (bottom < -999) continue;
+            StageActor b = a;
+            b.x = (left + right) / 2; b.y = bottom;
+            now.actors.push_back(b);
+        }
+    }
+    std::vector<int8_t> role;                      // 0 a figure, 1 an effect on the nearest one, 2 hand, frame and numbers of a fight
     std::vector<float> foot;                       // the line each group stands on, in the picture
     std::vector<float> middle;
     {                                              // people know which tiles are theirs
         std::vector<int> bottom(now.actors.size(), -1000);
         for (auto& p : parts) {
             int best = 1000;
-            for (size_t i = 0; i < now.actors.size(); i++) {
+            if (!fight) for (size_t i = 0; i < now.actors.size(); i++) {
                 const StageActor& a = now.actors[i];
                 // The game may be a frame or two ahead of the picture, which then still shows the pose before.
                 bool mine = false, half = false;
@@ -1740,18 +1782,29 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
                 fits(a.tile);
                 for (auto& old : poses_) for (auto& k : old) if (!mine && k.id == a.id && std::abs(k.x - a.x) < 24 && std::abs(k.y - a.y) < 24) fits(k.tile);
                 const int dx = std::abs(p.x + p.size / 2 - a.x), dy = p.y - a.y;
-                if (!mine || dx >= 48 || dy <= -90 || dy >= 4) continue;
+                if (!mine || dx >= 48 || dy <= -90 || dy >= 28) continue;
                 const int score = dx * 2 + std::abs(dy + 20) + (half ? 40 : 0);
                 if (score < best) { best = score; p.owner = int(i); }
             }
             if (p.owner >= 0) { int& b = bottom[size_t(p.owner)]; b = std::max(b, p.y + p.size); }
         }
+        // Something large, such as a gate in time, is made of two or more at the very same spot.
+        if (!fight) for (size_t k = 1; k < now.actors.size(); k++) for (size_t i = 0; i < k; i++) {
+            const StageActor &a = now.actors[i], &o = now.actors[k];
+            if (std::abs(a.x - o.x) > 1 || std::abs(a.y - o.y) > 1 || std::abs(a.tile - o.tile) > 48) continue;
+            int one = -1, two = -2;
+            for (auto& p : parts) { if (p.owner == int(i)) one = p.palette; if (p.owner == int(k)) two = p.palette; }
+            if (one != two) continue;
+            for (auto& p : parts) if (p.owner == int(k)) p.owner = int(i);
+            bottom[i] = std::max(bottom[i], bottom[k]);
+            break;
+        }
         for (size_t i = 0; i < now.actors.size(); i++) {
             const StageActor& a = now.actors[i];
             // How far the picture reaches below that line may change from frame to frame; the line itself moves calmly.
-            int below = bottom[i] - a.y >= 0 && bottom[i] - a.y < 14 ? bottom[i] - a.y : 0;
+            int below = bottom[i] - a.y >= 0 && bottom[i] - a.y < 60 ? bottom[i] - a.y : 0;
             for (auto& k : people_) if (k.id == a.id && std::fabs(k.x - camX - float(a.x)) < 28) { below = std::max(k.below - 1, std::min(k.below + 1, below)); break; }
-            foot.push_back(float(a.y + below)); middle.push_back(float(a.x));
+            foot.push_back(float(a.y + below)); middle.push_back(float(a.x)); role.push_back(0);
         }
     }
     poses_[1].swap(poses_[0]); poses_[0] = now.actors;
@@ -1760,20 +1813,30 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
         const int id = int(foot.size());
         std::vector<size_t> todo{i};
         parts[i].owner = id;
-        int bottom = -1000, left = 1000, right = -1000;
+        int bottom = -1000, left = 1000, right = -1000, many = 0;
+        const int block = parts[i].tile >> 4;
+        bool same = true;
+        auto kind = [&](const Part& p) { return !fight ? 0 : p.tile < 4 ? 1 : p.tile < 8 ? 2 : p.size == 8 && p.tile >= 0x100 ? 3 : 0; };
+        const int which = kind(parts[i]);
         while (!todo.empty()) {
             const Part p = parts[todo.back()]; todo.pop_back();
             bottom = std::max(bottom, p.y + p.size); left = std::min(left, p.x); right = std::max(right, p.x + p.size);
+            many++; same &= p.tile >> 4 == block;
             for (size_t j = 0; j < parts.size(); j++) {
                 Part& q = parts[j];
-                if (q.owner < 0 && q.palette == p.palette && q.x <= p.x + p.size && p.x <= q.x + q.size && q.y <= p.y + p.size && p.y <= q.y + q.size) { q.owner = id; todo.push_back(j); }
+                if (q.owner >= 0 || kind(q) != which) continue;
+                if (which == 2 && std::abs(q.x - p.x) < 80 && std::abs(q.y - p.y) < 80) { q.owner = id; todo.push_back(j); continue; }      // the corners of one frame
+                if (q.palette == p.palette && q.x <= p.x + p.size && p.x <= q.x + q.size && q.y <= p.y + p.size && p.y <= q.y + q.size) { q.owner = id; todo.push_back(j); }
             }
         }
         foot.push_back(float(bottom)); middle.push_back((left + right) / 2.f);
+        role.push_back(which ? 2 : fight && !(same && block >= 4 && many >= 5) ? 1 : 0);
     }
     // Sprites sit one line lower against the map than their number says.
     f.sprites.clear();
-    std::vector<StageSpriteVertex> edges;
+    std::vector<StageSpriteVertex> edges, tops;
+    struct Place { float x0, y0, x1, y1, depth; };
+    std::vector<Place> placed;                      // the figures so far
     auto face = [](std::vector<StageSpriteVertex>& to, const StageSpriteVertex& a, const StageSpriteVertex& b, const StageSpriteVertex& c, const StageSpriteVertex& d) { to.insert(to.end(), {a, b, c, a, c, d}); };
     std::vector<Known> people;
     std::vector<int> who(size_t(320 * 320));        // per group: which pixel of which tile is seen at a place; -1: none
@@ -1812,7 +1875,16 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
         for (auto& k : people_) if (k.id == id && std::fabs(k.x - fx) < 28 && std::fabs(k.y - fy) < 28 && (!was || std::fabs(k.x - fx) + std::fabs(k.y - fy) < std::fabs(was->x - fx) + std::fabs(was->y - fy))) was = &k;
         if (was) { me.shown |= was->shown; me.hidden = seen || drawn < 12 ? 0 : was->hidden + 1; }
         const bool lead = id >= 0 && now.lead && std::fabs(fx + left - now.leadX) < 10 && std::fabs(fy + top - now.leadY) < 14;
-        if (!lead && me.hidden > 150) me.shown = false;      // gone for good, such as below the floor
+        const Place* host = nullptr;                // whom an effect, a number or the frame belongs to
+        if (role[g]) {
+            float best = 1e9f;
+            const float mx = float(x0 + x1) / 2, my = float(y0 + y1) / 2;
+            for (auto& p : placed) { const float dx = std::max({p.x0 - mx, mx - p.x1, 0.f}), dy = std::max({p.y0 - my, my - p.y1, 0.f}), far = (dx + dy) * 8 + std::fabs((p.x0 + p.x1) / 2 - mx) + std::fabs((p.y0 + p.y1) / 2 - my); if (far < best) { best = far; host = &p; } }
+            if (host && role[g] == 1 && best > 500) host = nullptr;
+            if (host) me.shown = true;
+            if (role[g] == 2) me.shown = true;
+        }
+        if (!lead && !role[g] && me.hidden > 150) me.shown = false;      // gone for good, such as below the floor
         if (!me.shown && drawn < 12 && !drawn) me.shown = was && was->shown;
         if (!me.shown) { people.push_back(me); continue; }
         // On stairs a step forward and up: the same place in the picture, but clear of the steps.
@@ -1835,15 +1907,18 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
         }
         // Forward at once, or they would be hidden for a moment; back only softly, as many go to and fro at an edge.
         if (was && was->placed) { const float to = z, before = was->y + was->z; if (fy + to < before - 3) { z = std::max(to, before - 2.f - fy); ground += z - to; } }
-        me.z = z; me.placed = true;
+        if (host) { z = host->depth + (role[g] == 1 ? 1.f : 0.f) - fy; ground = level(fx, fy - 3); }
+        me.z = z; me.placed = !host;
         people.push_back(me);
         const float y = fy + z, deep = 3;
+        if (!role[g]) placed.push_back({float(x0), float(y0), float(x1), float(y1), y});
         auto X = [&](int x) { return camX + float(x); };
         auto Z = [&](int y) { return z + foot[g] - float(y); };
         auto next = [](int a, int b, int step) { return a >= 0 && b >= 0 && (b - a == step); };
         for (int py = y0; py < y1; py++) {
             for (int kind = 0; kind < 2; kind++)    // 0: the front, 1: upper edges
-                for (int px = x0, from = x0, step = 0, open = 0; px <= x1; px++) {
+                if (kind && role[g] == 2) break;
+                else for (int px = x0, from = x0, step = 0, open = 0; px <= x1; px++) {
                     const bool on = px < x1 && spot(px, py) >= 0 && (!kind || spot(px, py - 1) < 0);
                     bool goes = open && on;
                     if (goes) {
@@ -1856,13 +1931,13 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
                         const float pal = float((c >> 16) + kind * 8), v = float(c >> 8 & 255) + 0.5f, dir = n > 1 ? float(step) : 1.f;
                         const float u0 = float(c & 255) + (dir > 0 ? 0.001f : 0.999f), u1 = u0 + dir * (float(n) - 0.002f);
                         if (kind) face(edges, {X(from), y - deep, Z(py), u0, v, pal, ground}, {X(px), y - deep, Z(py), u1, v, pal, ground}, {X(px), y, Z(py), u1, v, pal, ground}, {X(from), y, Z(py), u0, v, pal, ground});
-                        else face(f.sprites, {X(from), y, Z(py), u0, v, pal, ground}, {X(px), y, Z(py), u1, v, pal, ground}, {X(px), y, Z(py + 1), u1, v, pal, ground}, {X(from), y, Z(py + 1), u0, v, pal, ground});
+                        else face(role[g] == 2 ? tops : f.sprites, {X(from), y, Z(py), u0, v, pal, ground}, {X(px), y, Z(py), u1, v, pal, ground}, {X(px), y, Z(py + 1), u1, v, pal, ground}, {X(from), y, Z(py + 1), u0, v, pal, ground});
                         open = 0;
                     }
                     if (on && !open) { open = 1; from = px; step = 0; }
                 }
         }
-        for (int side = -1; side <= 1; side += 2) for (int px = x0; px < x1; px++) for (int py = y0; py < y1; py++) {
+        if (role[g] != 2) for (int side = -1; side <= 1; side += 2) for (int px = x0; px < x1; px++) for (int py = y0; py < y1; py++) {
             const int c = spot(px, py);
             if (c < 0 || spot(px + side, py) >= 0) continue;
             const float E = X(side < 0 ? px : px + 1), pal = float((c >> 16) + 16), u = float(c & 255) + 0.5f, v = float(c >> 8 & 255) + 0.5f;
@@ -1872,6 +1947,8 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     people_.swap(people);
     f.edges = f.sprites.size();
     f.sprites.insert(f.sprites.end(), edges.begin(), edges.end());
+    f.tops = f.sprites.size();
+    f.sprites.insert(f.sprites.end(), tops.begin(), tops.end());
 
     f.camX = camX; f.camY = camY;
     f.focusX = camX + 128; f.focusY = camY + 116;

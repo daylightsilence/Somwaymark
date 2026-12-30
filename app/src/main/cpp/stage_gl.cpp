@@ -457,7 +457,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
         glUniform4f(U(p, "window"), f_.camX, f_.camY, f_.camX + 256, f_.camY + 224);
         bind(0, tBaked_[0]); bind(1, tBaked_[1]);
     };
-    const GLsizei sprites = GLsizei(f_.sprites.size()), fronts = GLsizei(f_.edges);
+    const GLsizei sprites = GLsizei(f_.tops), fronts = GLsizei(f_.edges);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDepthMask(GL_TRUE);
     // Ground, then what stands on it.
     common(pMap_); mapInputs(pMap_);
@@ -604,6 +604,21 @@ bool StageGl::draw(int width, int height, const StageLook& look) {
     glUniform1f(U(pFinal_, "glow"), look.blur ? 1.f : 0.f);
     bind(0, tScene_); bind(1, tBlur_[1]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    // Hand, frame and numbers of a fight: where their figure is, but never behind anything, and always sharp.
+    if (f_.sprites.size() > f_.tops) {
+        glUseProgram(pSprite_);
+        glUniformMatrix4fv(U(pSprite_, "mvp"), 1, GL_FALSE, mvp);
+        glUniform4f(U(pSprite_, "focus"), mvp[16], mvp[17], 0, 0); glUniform4f(U(pSprite_, "sky"), 0, time_, 0, 0);
+        glUniform1f(U(pSprite_, "bright"), f_.bright); glUniform1f(U(pSprite_, "dark"), 0); glUniform3f(U(pSprite_, "lean"), 0, 0, 0);
+        glUniform1i(U(pSprite_, "objects"), 0); glUniform1i(U(pSprite_, "colors"), 1);
+        bind(0, tObjects_); bind(1, tColors_);
+        glBindVertexArray(vaSprite_);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        glDrawArrays(GL_TRIANGLES, GLint(f_.tops), GLsizei(f_.sprites.size() - f_.tops));
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBindVertexArray(vaNone_);
+    }
 
     if (f_.anyFlat) {
         const float shape = 256.f * 8 / 7 / 224;

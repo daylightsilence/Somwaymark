@@ -698,6 +698,9 @@ void Chrono::stageNow(const uint8_t* r, int known, StageNow& n) {
     const Shown a(r, int(n.camX), int(n.camY));
     for (int v : {a.x0, a.x1, a.y0, a.y1}) n.raw.push_back(uint8_t(v));
     n.third = r[0xBCA] & 1;
+    // A sky or a deep cave behind these places moves by itself.
+    static const int APART[] = {0x1C, 0x5A, 0x64, 0x65, 0x6B, 0x7E, 0xA5, 0xAD, 0xB0, 0xB3, 0x12D, 0x15B, 0x16A, 0x16B, 0x16C, 0x16D, 0x16E, 0x16F, 0x179, 0x1A0, 0x1A6, 0x1A7, 0x1B0, 0x1BE, 0x1BF, 0x1C1, 0x1D3, 0x1E1, 0x1ED};
+    for (int p : APART) n.apart |= n.place == p;
     n.under = b(0x360000 + 14 * size_t(n.place) + 1) == 24;       // the Black Omen: machinery below the floor
     const size_t lead = r[0x197];
     if (lead < 0x80) { n.lead = true; n.leadX = w16(r, 0x1800 + lead) / 16.f; n.leadY = w16(r, 0x1880 + lead) / 16.f; }
@@ -717,6 +720,7 @@ bool Chrono::stageMap(const uint8_t* r, const StageNow& n, StageInput& in) {
     // One large thing seen from right above, such as the cockpit of the Epoch: nothing in it stands.
     for (int p : {0x16F, 0x1D8, 0x1D9, 0x150, 0xA5}) in.flat |= n.place == p;
     const int look = b(0x360000 + 14 * size_t(n.place) + 1);      // number of the set of pictures: labs, airship, prison
+    in.rocky = n.place == 0x170 || n.place == 0x4B;
     in.dusk = look == 9 || look == 31 || look == 33;
     auto cell = [&](int x, int y) { return size_t(y % std::max(h1, h2) * 256 + x % std::max(w1, w2)); };
     for (int y = 0; y < in.h; y++) for (int x = 0; x < in.w; x++) {
