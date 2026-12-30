@@ -159,6 +159,22 @@ bool Host::back() {
     Stage::get().moved();
     return true;
 }
+std::vector<uint8_t> Host::scene() {
+    std::vector<uint8_t> o;
+    const WaymarkView* v = p_view ? p_view() : nullptr;
+    const uint8_t* r = wram();
+    if (!v || !r || !supported_ || width != 256 || height < 224) return o;
+    auto add = [&](const void* d, size_t n) { auto* p = static_cast<const uint8_t*>(d); o.insert(o.end(), p, p + n); };
+    char head[32] = "WAYMARK SCENE 1";
+    std::strncpy(head + 16, game_->name(), 15);
+    WaymarkView copy = *v;
+    copy.colors = nullptr; copy.sprites = copy.video = copy.depth = nullptr;
+    const uint32_t size = sizeof copy;
+    add(head, sizeof head); add(&size, 4); add(&copy, sizeof copy);
+    add(r, 0x20000); add(v->video, 0x10000); add(v->colors, 512); add(v->sprites, 544); add(v->depth, 512 * 224);
+    add(picture.data(), 256 * 224 * 2);
+    return o;
+}
 std::vector<uint8_t> Host::sram() {
     if (!loaded_) return {};
     auto* p = static_cast<uint8_t*>(p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));

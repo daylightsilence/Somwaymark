@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #ifdef __ANDROID__
 #include <android/log.h>
 #define SAY(...) __android_log_print(ANDROID_LOG_ERROR, "Waymark", __VA_ARGS__)
@@ -52,6 +53,20 @@ void main() {
     uv = at; kind = how.y; shade = how.x; place = vec2(pos.x, pos.y - pos.z);
     gl_Position = mvp * vec4(p, 1.0);
 })";
+// Sunlight on the world, with the shadows of a few clouds that drift by.
+const char* SKY = R"(uniform vec4 sky;                     // sun, time in seconds
+float grain(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float cloud(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(grain(i), grain(i + vec2(1.0, 0.0)), f.x), mix(grain(i + vec2(0.0, 1.0)), grain(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 sunlit(vec3 c, vec2 where) {
+    if (sky.x <= 0.0) return c;
+    vec2 p = vec2(where.x * 0.8 + where.y * 0.6, where.y * 0.8 - where.x * 0.6) / 190.0 - vec2(sky.y * 0.045, sky.y * 0.02);
+    float shade = smoothstep(0.50, 0.80, cloud(p) * 0.6 + cloud(p * 2.3 + 7.0) * 0.4);
+    return c * mix(vec3(1.0), mix(vec3(1.07, 1.03, 0.95), vec3(0.80, 0.84, 0.92), shade), sky.x);
+}
+)";
 // Sharp pixels whose edges are blended within one real pixel.
 const char* SMOOTH = R"(uniform sampler2D ground, object;
 uniform vec4 window;                  // the part of the map the game itself shows
@@ -74,7 +89,7 @@ void main() {
     if (n <= 0.0) discard;
     vec4 onGround = pick(ground, uv), standing = pick(object, uv), c = kind > 0.5 && kind < 1.5 ? standing : onGround;
     if (c.a < 0.5) discard;
-    vec3 k = clamp((c.rgb / c.a + add) * scale, 0.0, 1.0) * bright * shade * n;
+    vec3 k = sunlit(clamp((c.rgb / c.a + add) * scale, 0.0, 1.0), place) * bright * shade * n;
     float z = 1.0 / gl_FragCoord.w;
     color = vec4(k, clamp((abs(z - focus.x) - focus.y * 0.35) / focus.y, 0.0, 1.0) * focus.z);
 })";
@@ -87,14 +102,14 @@ layout(location = 1) in vec2 at;
 layout(location = 2) in vec2 how;     // palette, light
 uniform mat4 mvp;
 uniform vec3 lean;
-out vec2 uv; flat out float pal;
+out vec2 uv; flat out float pal; out vec2 place;
 void main() {
-    vec3 p = pos;
+    vec3 p = pos; place = vec2(pos.x, pos.y - pos.z);
     if (lean.z > 0.5) { float up = max(p.z - how.y, 0.0); p = vec3(p.x + up * 0.55, p.y - up * 0.30, how.y + 0.5); }
     uv = at; pal = how.x;
     gl_Position = mvp * vec4(p, 1.0);
 })";
-const char* F_SPRITE = R"(in vec2 uv; flat in float pal;
+const char* F_SPRITE = R"(in vec2 uv; flat in float pal; in vec2 place;
 uniform usampler2D objects; uniform sampler2D colors;
 uniform vec3 add; uniform float scale, bright, dark;
 uniform vec4 focus;
@@ -108,7 +123,7 @@ void main() {
     vec3 k = texelFetch(colors, ivec2(128 + row * 16 + int(c), 0), 0).rgb;
     k = row > 3 ? clamp((k + add) * scale, 0.0, 1.0) : k;       // the console tints only these palettes
     float z = 1.0 / gl_FragCoord.w;
-    color = vec4(k * bright * shade, clamp((abs(z - focus.x) - focus.y * 0.35) / focus.y, 0.0, 1.0) * focus.z);
+    color = vec4(sunlit(k, place) * bright * shade, clamp((abs(z - focus.x) - focus.y * 0.35) / focus.y, 0.0, 1.0) * focus.z);
 })";
 // A ring on the ground, with a pointer when the place is outside of the picture.
 const char* V_MARK = R"(uniform mat4 mvp;
@@ -140,11 +155,68 @@ void main() {
     s += (texture(from, uv + step_ * 3.231) + texture(from, uv - step_ * 3.231)) * 0.0703;
     color = s;
 })";
-const char* F_FINAL = R"(in vec2 uv; uniform sampler2D scene, soft; uniform float glow; out vec4 color;
+// What is bright shines beyond its edges: only that part, in a small picture.
+const char* F_SHINE = R"(in vec2 uv; uniform sampler2D from; uniform vec2 step_; uniform float only; out vec4 color;
+vec3 part(vec2 p) {
+    vec3 c = texture(from, p).rgb;
+    float l = max(c.r, max(c.g, c.b));
+    return only > 0.0 ? c * smoothstep(only, 1.0, l) : c;
+}
+void main() {
+    vec3 s = part(uv) * 0.227;
+    s += (part(uv + step_ * 1.385) + part(uv - step_ * 1.385)) * 0.316;
+    s += (part(uv + step_ * 3.231) + part(uv - step_ * 3.231)) * 0.0703;
+    color = vec4(s, 1.0);
+})";
+// Pollen in the sun, fireflies at night. Each has its own place in the world and drifts; the same few are used around
+// wherever the camera is.
+const char* V_DUST = R"(uniform mat4 mvp;
+uniform vec4 center, sky;             // focus, size of a map pixel on the screen; sun, time, night
+out vec4 tone;
+float r(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
+void main() {
+    float i = float(gl_VertexID), t = sky.y, a = r(i + 1.0), b = r(i + 57.0), c = r(i + 113.0);
+    bool fly = sky.z > sky.x;
+    vec3 box = vec3(460.0, 400.0, fly ? 46.0 : 96.0);
+    vec3 p = vec3(a, b, c) * box;
+    p += fly ? vec3(sin(t * (0.3 + a * 0.4) + b * 40.0) * 16.0, cos(t * (0.25 + c * 0.4) + a * 40.0) * 14.0, sin(t * 0.6 + c * 30.0) * 7.0)
+             : vec3(t * (5.0 + 6.0 * a) + sin(t * 0.7 + b * 30.0) * 5.0, t * (2.0 + 2.0 * b), -t * (1.5 + 2.0 * c) + sin(t * 0.9 + a * 30.0) * 4.0);
+    vec3 from = vec3(center.xy - box.xy * 0.5, center.z + 4.0);
+    p.xy = from.xy + mod(p.xy - from.xy, box.xy);
+    float up = mod(p.z, box.z);
+    p.z = from.z + up;
+    vec2 e = min(p.xy - from.xy, from.xy + box.xy - p.xy);              // come and go gently
+    float seen = smoothstep(0.0, 40.0, min(e.x, e.y)) * smoothstep(0.0, 8.0, min(up, box.z - up));
+    float beat = fly ? pow(0.5 + 0.5 * sin(t * (0.9 + a) + c * 50.0), 3.0) : 0.55 + 0.45 * sin(t * (0.8 + b) + a * 50.0);
+    tone = fly ? vec4(0.80, 1.0, 0.35, 0.95 * beat * seen * sky.z) : vec4(1.0, 0.95, 0.72, 0.70 * beat * seen * sky.x);
+    gl_Position = mvp * vec4(p, 1.0);
+    gl_PointSize = max(2.0, center.w * (fly ? 5.5 : 3.0 + 2.6 * c));
+})";
+const char* F_DUST = R"(in vec4 tone; uniform float bright; out vec4 color;
+void main() {
+    float d = length(gl_PointCoord * 2.0 - 1.0);
+    float a = tone.a * (exp(-d * d * 5.0) + 0.6 * smoothstep(0.42, 0.25, d)) * step(d, 1.0) * bright;
+    if (a < 0.004) discard;
+    color = vec4(tone.rgb, a);
+})";
+const char* F_FINAL = R"(in vec2 uv; uniform sampler2D scene, soft, shine; uniform float glow, flair, wide; out vec4 color;
 void main() {
     vec4 a = texture(scene, uv), b = texture(soft, uv);
     vec3 c = mix(a.rgb, b.rgb, clamp(max(a.a, b.a * 0.8), 0.0, 1.0));
     c += max(b.rgb - 0.62, 0.0) * 0.55 * glow;
+    if (flair > 0.0) {
+        vec3 more = texture(shine, uv).rgb * (0.28 + 0.26 * sky.x);
+        c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - clamp(more, 0.0, 1.0));
+        // Shafts of light from the upper left.
+        if (sky.x > 0.0) {
+            vec2 p = vec2(uv.x * wide, 1.0 - uv.y);
+            float along = dot(p, vec2(0.62, 0.78)), across = dot(p, vec2(0.78, -0.62));
+            float beam = cloud(vec2(across * 5.0 + sky.y * 0.05, 1.5)) * 0.6 + cloud(vec2(across * 13.0 - sky.y * 0.04, 8.5)) * 0.4;
+            beam = smoothstep(0.42, 0.85, beam) * smoothstep(1.35, 0.0, along);
+            c += (1.0 - c) * vec3(1.0, 0.90, 0.66) * beam * 0.30 * sky.x * max(max(b.r, b.g), max(b.b, 0.35));
+        }
+        c += (grain(uv * 917.0) - 0.5) / 255.0;
+    }
     c = mix(c, c * c * (3.0 - 2.0 * c), 0.18 * glow);
     c *= mix(vec3(1.0), vec3(1.035, 1.0, 0.955), glow);
     vec2 q = uv - 0.5;
@@ -203,14 +275,16 @@ bool StageGl::setup() {
     const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     if (!version || !std::strstr(version, "ES 3")) { SAY("3D needs OpenGL ES 3, this is %s", version ? version : "?"); return false; }
     pBake_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_BAKE));
-    pMap_ = program(shader(GL_VERTEX_SHADER, V_MAP), shader(GL_FRAGMENT_SHADER, SMOOTH, F_MAP));
+    pMap_ = program(shader(GL_VERTEX_SHADER, V_MAP), shader(GL_FRAGMENT_SHADER, (std::string(SKY) + SMOOTH).c_str(), F_MAP));
     pShadow_ = program(shader(GL_VERTEX_SHADER, V_MAP), shader(GL_FRAGMENT_SHADER, SMOOTH, F_SHADOW));
-    pSprite_ = program(shader(GL_VERTEX_SHADER, V_SPRITE), shader(GL_FRAGMENT_SHADER, F_SPRITE));
+    pSprite_ = program(shader(GL_VERTEX_SHADER, V_SPRITE), shader(GL_FRAGMENT_SHADER, SKY, F_SPRITE));
     pMark_ = program(shader(GL_VERTEX_SHADER, V_MARK), shader(GL_FRAGMENT_SHADER, F_MARK));
     pBlur_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_BLUR));
-    pFinal_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_FINAL));
+    pFinal_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, SKY, F_FINAL));
+    pShine_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_SHINE));
+    pDust_ = program(shader(GL_VERTEX_SHADER, V_DUST), shader(GL_FRAGMENT_SHADER, F_DUST));
     pFlat_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_FLAT));
-    if (!pBake_ || !pMap_ || !pShadow_ || !pSprite_ || !pMark_ || !pBlur_ || !pFinal_ || !pFlat_) return false;
+    if (!pBake_ || !pMap_ || !pShadow_ || !pSprite_ || !pMark_ || !pBlur_ || !pFinal_ || !pFlat_ || !pShine_ || !pDust_) return false;
     glActiveTexture(GL_TEXTURE0);
     tWords_ = texture(GL_RG16UI, 128, 128, GL_NEAREST);
     tPart_ = texture(GL_R8UI, 1024, 1024, GL_NEAREST);
@@ -250,6 +324,7 @@ bool StageGl::sizes(int w, int h) {
     if (tScene_) {
         glDeleteTextures(1, &tScene_); glDeleteTextures(2, tBlur_); glDeleteRenderbuffers(1, &rDepth_);
         glDeleteFramebuffers(1, &fScene_); glDeleteFramebuffers(2, fBlur_);
+        glDeleteTextures(2, tGlow_); glDeleteFramebuffers(2, fGlow_);
     }
     w_ = w; h_ = h;
     glActiveTexture(GL_TEXTURE0);
@@ -267,6 +342,13 @@ bool StageGl::sizes(int w, int h) {
         tBlur_[i] = texture(GL_RGBA8, std::max(1, w / 4), std::max(1, h / 4), GL_LINEAR);
         glBindFramebuffer(GL_FRAMEBUFFER, fBlur_[i]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tBlur_[i], 0);
+        ok &= glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+    glGenFramebuffers(2, fGlow_);
+    for (int i = 0; i < 2; i++) {
+        tGlow_[i] = texture(GL_RGBA8, std::max(1, w / 8), std::max(1, h / 8), GL_LINEAR);
+        glBindFramebuffer(GL_FRAMEBUFFER, fGlow_[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tGlow_[i], 0);
         ok &= glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     }
     if (!ok) SAY("3D: no drawing surface of %d x %d", w, h);
@@ -338,6 +420,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
         glUniformMatrix4fv(U(p, "mvp"), 1, GL_FALSE, mvp);
         glUniform4f(U(p, "focus"), far, reach, look.blur ? 1.f : 0.f, 0);
         glUniform1f(U(p, "bright"), f_.bright);
+        glUniform4f(U(p, "sky"), sun_, time_, night_, 0);
     };
     auto mapInputs = [&](GLuint p) {
         glUniform1i(U(p, "ground"), 0); glUniform1i(U(p, "object"), 1);
@@ -358,7 +441,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     glEnable(GL_STENCIL_TEST); glStencilFunc(GL_EQUAL, 0, 255); glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
     glDepthMask(GL_FALSE);
     common(pShadow_); mapInputs(pShadow_);
-    glUniform1f(U(pShadow_, "dark"), 0.30f);
+    glUniform1f(U(pShadow_, "dark"), 0.30f + 0.08f * sun_);
     glUniform3f(U(pShadow_, "lean"), 0, focusZ_, 1);
     glDrawArrays(GL_TRIANGLES, mapStanding_, mapCount_ - mapStanding_);
     common(pSprite_);
@@ -366,7 +449,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     glUniform3fv(U(pSprite_, "add"), 1, f_.addObj); glUniform1f(U(pSprite_, "scale"), f_.halfObj);
     bind(0, tObjects_); bind(1, tColors_);
     glBindVertexArray(vaSprite_);
-    glUniform1f(U(pSprite_, "dark"), 0.34f);
+    glUniform1f(U(pSprite_, "dark"), 0.34f + 0.08f * sun_);
     glUniform3f(U(pSprite_, "lean"), 0, 0, 1);
     if (fronts) glDrawArrays(GL_TRIANGLES, 0, fronts);
     glDisable(GL_STENCIL_TEST);
@@ -394,6 +477,16 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     glUniform1f(U(pSprite_, "dark"), 0);
     glUniform3f(U(pSprite_, "lean"), 0, 0, 0);
     if (sprites) glDrawArrays(GL_TRIANGLES, 0, sprites);
+
+    if (sun_ > 0.02f || night_ > 0.02f) {
+        common(pDust_);
+        glUniform4f(U(pDust_, "center"), f_.focusX, f_.focusY, focusZ_, float(h_) / 224.f * std::max(0.5f, std::min(3.f, look.zoom)));
+        glBindVertexArray(vaNone_);
+        glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+        glDepthMask(GL_FALSE);
+        glDrawArrays(GL_POINTS, 0, night_ > sun_ ? 34 : 60);
+        glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+    }
 }
 
 bool StageGl::draw(int width, int height, const StageLook& look) {
@@ -408,6 +501,9 @@ bool StageGl::draw(int width, int height, const StageLook& look) {
     if (focusMap_ != f_.map && (!focusMap_ || focusMap_->words != f_.map->words)) focusZ_ = f_.focusZ;
     focusMap_ = f_.map;
     focusZ_ += (f_.focusZ - focusZ_) * 0.08f;
+    sun_ += ((look.flair ? f_.sun : 0) - sun_) * 0.05f; night_ += ((look.flair ? f_.night : 0) - night_) * 0.05f;
+    if (!look.flair) sun_ = night_ = 0;
+    time_ = float(f_.number % 216000u) / 60.f;
     bake();
 
     // The camera looks at the middle of what the game shows.
@@ -453,9 +549,27 @@ bool StageGl::draw(int width, int height, const StageLook& look) {
     bind(0, tBlur_[0]); glUniform2f(U(pBlur_, "step_"), 0, 1.f / float(bh));
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
+    if (look.flair) {
+        const int gw = std::max(1, w / 8), gh = std::max(1, h / 8);
+        glUseProgram(pShine_);
+        glUniform1i(U(pShine_, "from"), 0);
+        glViewport(0, 0, gw, gh);
+        for (int pass = 0; pass < 4; pass++) {
+            const float wide = pass < 2 ? 1.f : 2.2f;
+            glBindFramebuffer(GL_FRAMEBUFFER, fGlow_[pass & 1]);
+            bind(0, pass ? tGlow_[1 - (pass & 1)] : tBlur_[1]);
+            glUniform1f(U(pShine_, "only"), pass ? 0.f : 0.60f);
+            glUniform2f(U(pShine_, "step_"), pass & 1 ? 0 : wide / float(gw), pass & 1 ? wide / float(gh) : 0);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+    }
+
     glBindFramebuffer(GL_FRAMEBUFFER, GLuint(screen));
     glViewport(0, 0, width, height);
     glUseProgram(pFinal_);
+    glUniform1i(U(pFinal_, "shine"), 2); glUniform1f(U(pFinal_, "flair"), look.flair ? 1.f : 0.f); glUniform1f(U(pFinal_, "wide"), aspect);
+    glUniform4f(U(pFinal_, "sky"), sun_ * f_.bright, time_, night_, 0);
+    bind(2, tGlow_[1]);
     glUniform1i(U(pFinal_, "scene"), 0); glUniform1i(U(pFinal_, "soft"), 1);
     glUniform1f(U(pFinal_, "glow"), look.blur ? 1.f : 0.f);
     bind(0, tScene_); bind(1, tBlur_[1]);

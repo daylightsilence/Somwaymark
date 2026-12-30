@@ -29,7 +29,7 @@ import java.nio.charset.StandardCharsets;
 /** Plays one game and shows the in-game menu. */
 public final class GameActivity extends Activity implements PadView.Listener {
     private static final int[] MULT = {1, 2, 4, 8, 16};
-    private static final int PATCH = 2, BACKUP = 3, EXPORT = 4, IMPORT = 5;
+    private static final int PATCH = 2, BACKUP = 3, EXPORT = 4, IMPORT = 5, PLACES = 6;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private Library.Game game;
@@ -126,8 +126,9 @@ public final class GameActivity extends Activity implements PadView.Listener {
         int exp = prefs.getInt("exp", 1);
         emu.post(() -> Native.settings(gauge, second, exp, story, side));
         boolean deep = canDeep && prefs.getBoolean("stage", false);
-        screen.deep = deep; screen.blur = prefs.getBoolean("stageBlur", true);
+        screen.deep = deep; screen.blur = prefs.getBoolean("stageBlur", true); screen.flair = prefs.getBoolean("stageFlair", true);
         emu.post(() -> Native.stage(deep));
+        emu.places.on = deep && prefs.getBoolean("places", false);
         boolean keep = prefs.getBoolean("rewind", false);
         emu.rewind = keep;
         if (!keep) emu.post(Native::forget);
@@ -482,6 +483,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
             note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. The world map, menus and places with a moving background stay in 2D" + ("Lufia II".equals(Native.gameName()) ? ", and so do battles." : "."));
             if (prefs.getBoolean("stage", false)) {
                 Ui.add(l, Ui.toggle(this, "Soft distance, glow and warm light", prefs.getBoolean("stageBlur", true), v -> put("stageBlur", v)), 4);
+                Ui.add(l, Ui.toggle(this, "Sunlight, bloom and particles", prefs.getBoolean("stageFlair", true), v -> put("stageFlair", v)), 4);
                 boolean lock = prefs.getBoolean("stageLock", true);
                 Ui.add(l, Ui.toggle(this, "Lock the camera angle", lock, v -> { screen.turnX = screen.turnY = 0; prefs.edit().putBoolean("stageLock", v).apply(); refreshMenu(); }), 4);
                 note(l, lock ? "The right stick does nothing, so the angle stays as you set it here." : "The right stick turns the camera. Lock it once you like the angle.");
@@ -491,6 +493,14 @@ public final class GameActivity extends Activity implements PadView.Listener {
                 Ui.add(l, Ui.row(this, Ui.button(this, "Closer", false, () -> camera(0, 0, 1.15f)), Ui.button(this, "Farther", false, () -> camera(0, 0, 1 / 1.15f))), 6);
                 Ui.add(l, Ui.button(this, "Camera back to the middle", false, () -> { screen.yaw = 0; screen.pitch = 50; screen.zoom = 1; camera(0, 0, 1); }), 6);
                 note(l, "3D now: " + Native.stageWhy());
+                head(l, "Record places");
+                boolean rec = prefs.getBoolean("places", false);
+                int have = emu.places.count();
+                Ui.add(l, Ui.toggle(this, "Record the places I walk through", rec, v -> { put("places", v); refreshMenu(); }), 4);
+                note(l, "Keeps a snapshot of each new part of a place, so that its 3D can be checked and corrected. Stand still for a second where something looks wrong. The snapshots hold graphics and memory of your game and stay on this device until you save them to a file."
+                    + (have > 0 ? " Recorded so far: " + have + (emu.places.full() ? ". The recording is full: save it, then delete it." : ".") : ""));
+                if (have > 0) Ui.add(l, Ui.row(this, Ui.button(this, "Save to a file", false, () -> create("application/zip", " places.zip", PLACES)),
+                    Ui.button(this, "Delete recording", false, () -> confirm("Delete the recording?", have + " snapshots will be gone.", () -> { emu.postAndWait(emu.places::clear); refreshMenu(); }))), 6);
             }
             head(l, "Patch files");
         }
@@ -615,6 +625,14 @@ public final class GameActivity extends Activity implements PadView.Listener {
         if (res != RESULT_OK || data == null || data.getData() == null || emu == null) return;
         if (req == BACKUP || req == EXPORT) { writeOut(data.getData(), req == BACKUP); return; }
         if (req == IMPORT) { readIn(data.getData()); return; }
+        if (req == PLACES) {
+            try (java.io.OutputStream o = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                if (o == null) throw new IOException("The file could not be written.");
+                emu.places.save(o);
+                toast("Recording saved");
+            } catch (IOException | RuntimeException e) { Ui.alert(this, "The recording was not saved", e.getMessage() == null ? "The file could not be written." : e.getMessage()); }
+            return;
+        }
         if (req != PATCH) return;
         try {
             Library.importPatch(this, game, data.getData());

@@ -21,6 +21,8 @@ struct StageMap {
     std::vector<uint8_t> ramp;                     // stairs and slopes
     std::vector<StageVertex> verts;                // triangles; those that stand come after `standing`
     size_t standing = 0;
+    bool outside = false;                          // under the open sky
+    float uses[128] = {};                          // how much of the open floor has each colour
     bool dim = false;                              // made while the colours were still dark
 };
 struct StageSpriteVertex { float x, y, z, u, v, kind, floor; };     // kind: palette, +8: an upper edge, +16: a side
@@ -32,6 +34,7 @@ struct StageFrame {
     std::vector<uint8_t> tiles, objects;           // colour numbers: 256 x 256 and 128 x 256
     uint32_t tilesStamp = 0, objectsStamp = 0;
     uint16_t colors[256] = {};
+    float sun = 0, night = 0;                      // outside: by day, by night
     float bright = 1, addBg[3] = {}, halfBg = 1, addObj[3] = {}, halfObj = 1;
     float camX = 0, camY = 0, focusX = 0, focusY = 0, focusZ = 0;
     std::vector<StageSpriteVertex> sprites;        // triangles; the fronts, then from `edges` on what gives them depth
@@ -77,6 +80,7 @@ public:
     void frame(StageGame& game, const uint8_t* ram, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks);
     bool take(StageFrame& out, uint32_t& seen);    // for the drawing thread; false: nothing newer
     const char* why() const { return why_; }
+    int64_t spot() const { return spot_; }         // number of the place and the part of it that is shown; -1: not walking about
 
     static std::shared_ptr<StageMap> build(const StageInput& input, const uint8_t* tiles, const uint8_t* wet, const uint32_t* tone, const uint16_t* colors);
 private:
@@ -91,6 +95,7 @@ private:
     std::vector<uint8_t> moving_;                  // tiles whose pixels change by themselves: water, lava
     std::vector<uint16_t> colors_;                 // to notice colours that change by themselves
     std::vector<uint8_t> lively_;
+    int64_t spot_ = -1;
     uint64_t built_ = 0;                           // what the scene was made of
     int recheck_ = 0, rechecks_ = 0;               // frames until the map is worked out again, because something began to move
     int originX_ = 0, originY_ = 0;

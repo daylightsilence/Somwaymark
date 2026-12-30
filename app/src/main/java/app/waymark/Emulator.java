@@ -27,9 +27,10 @@ final class Emulator extends Thread {
     private final ByteBuffer work = ByteBuffer.allocateDirect(1024 * 512 * 2).order(ByteOrder.nativeOrder());
     private final ByteBuffer shown = ByteBuffer.allocateDirect(1024 * 512 * 2).order(ByteOrder.nativeOrder());
     private int size;
+    final Places places;
     private byte[] lastSram;
 
-    Emulator(Library.Game g, Screen s) { super("emulation"); game = g; screen = s; }
+    Emulator(Library.Game g, Screen s) { super("emulation"); game = g; screen = s; places = new Places(g.file("places")); }
 
     void post(Runnable r) { jobs.add(r); synchronized (jobs) { jobs.notifyAll(); } }
 
@@ -150,7 +151,7 @@ final class Emulator extends Thread {
                 }
                 screen.frameReady();
             }
-            if (count % 30 < speed) status = Native.status();
+            if (count % 30 < speed) { status = Native.status(); if (!rewinding) places.look(); }
             if (!rewinding && count % 600 < speed) saveSram();
             busy += System.nanoTime() - start;
 
@@ -170,6 +171,7 @@ final class Emulator extends Thread {
         }
         for (Runnable r; (r = jobs.poll()) != null; ) r.run();
         saveSram();
+        places.close();
         Native.unload();
         track.release();
     }

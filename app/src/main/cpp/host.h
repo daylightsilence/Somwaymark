@@ -23,6 +23,7 @@ public:
     void forget() { past_.clear(); moment_ = {}; }
     bool back();                             // a little earlier; false at the beginning
     std::vector<uint8_t> sram();
+    std::vector<uint8_t> scene();            // all that the 3D mod sees at this moment, to look at it elsewhere
     void setSram(const uint8_t* d, size_t n);
     void resetGame();
     uint8_t* wram();
