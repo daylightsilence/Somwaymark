@@ -126,7 +126,7 @@ public final class GameActivity extends Activity implements PadView.Listener {
         int exp = prefs.getInt("exp", 1);
         emu.post(() -> Native.settings(gauge, second, exp, story, side));
         boolean deep = canDeep && prefs.getBoolean("stage", false);
-        screen.deep = deep; screen.blur = prefs.getBoolean("stageBlur", true); screen.flair = prefs.getBoolean("stageFlair", true);
+        screen.deep = deep; screen.poly = prefs.getBoolean("stagePoly", false); screen.blur = prefs.getBoolean("stageBlur", true); screen.flair = prefs.getBoolean("stageFlair", true);
         emu.post(() -> Native.stage(deep));
         emu.places.on = deep && prefs.getBoolean("places", false);
         boolean keep = prefs.getBoolean("rewind", false);
@@ -479,8 +479,10 @@ public final class GameActivity extends Activity implements PadView.Listener {
 
         head(l, "Mods");
         if (canDeep) {
-            Ui.add(l, Ui.toggle(this, "3D world (test version)", prefs.getBoolean("stage", false), v -> { put("stage", v); refreshMenu(); }), 8);
-            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. The world map, menus and places with a moving background stay in 2D" + ("Lufia II".equals(Native.gameName()) ? ", and so do battles." : "."));
+            boolean on = prefs.getBoolean("stage", false), poly = prefs.getBoolean("stagePoly", false);
+            Ui.add(l, Ui.toggle(this, "3D world, HD-2D style (test version)", on && !poly, v -> { prefs.edit().putBoolean("stagePoly", false).apply(); put("stage", v); refreshMenu(); }), 8);
+            Ui.add(l, Ui.toggle(this, "3D world, polygon style (experiment)", on && poly, v -> { prefs.edit().putBoolean("stagePoly", v).apply(); put("stage", v); refreshMenu(); }), 4);
+            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. HD-2D keeps the pixels, polygon turns everything into plain lit shapes with solid figures. The world map, menus and places with a moving background stay in 2D" + ("Lufia II".equals(Native.gameName()) ? ", and so do battles." : "."));
             if (prefs.getBoolean("stage", false)) {
                 Ui.add(l, Ui.toggle(this, "Soft distance, glow and warm light", prefs.getBoolean("stageBlur", true), v -> put("stageBlur", v)), 4);
                 Ui.add(l, Ui.toggle(this, "Sunlight, lens flare, bloom and particles", prefs.getBoolean("stageFlair", true), v -> put("stageFlair", v)), 4);

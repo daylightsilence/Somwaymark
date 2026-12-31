@@ -3,7 +3,7 @@
 #include <cstdint>
 #include "stage.h"
 
-struct StageLook { float yaw = 0, pitch = 50, zoom = 1; bool blur = true, flair = true; };     // degrees
+struct StageLook { float yaw = 0, pitch = 50, zoom = 1; bool blur = true, flair = true, poly = false; };     // degrees; poly: plain polygons instead of pixels
 
 class StageGl {
 public:
@@ -20,7 +20,7 @@ private:
     uint32_t seen_ = 0, tilesStamp_ = 0, objectsStamp_ = 0;
     std::shared_ptr<const StageMap> shown_;
     int w_ = 0, h_ = 0;
-    bool everBaked_ = false;
+    bool everBaked_ = false, poly_ = false;
     uint32_t pBake_ = 0, pMap_ = 0, pSprite_ = 0, pShadow_ = 0, pMark_ = 0, pBlur_ = 0, pFinal_ = 0, pFlat_ = 0, pDust_ = 0, pShine_ = 0;
     uint32_t tWords_ = 0, tPart_ = 0, tTiles_ = 0, tObjects_ = 0, tColors_ = 0, tFlat_ = 0, tBaked_[2] = {}, fBaked_ = 0;
     uint32_t tScene_ = 0, rDepth_ = 0, fScene_ = 0, tBlur_[2] = {}, fBlur_[2] = {}, tGlow_[2] = {}, fGlow_[2] = {};

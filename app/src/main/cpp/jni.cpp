@@ -93,7 +93,7 @@ FN(jlong, spot)(JNIEnv*, jclass) { return jlong(Stage::get().spot()); }
 FN(jbyteArray, scene)(JNIEnv* e, jclass) { return bytes(e, H().scene()); }
 // These two run on the drawing thread.
 FN(void, stageLost)(JNIEnv*, jclass) { StageGl::get().lost(); }
-FN(jboolean, stageDraw)(JNIEnv*, jclass, jint w, jint h, jfloat yaw, jfloat pitch, jfloat zoom, jboolean blur, jboolean flair) {
-    StageLook k; k.yaw = yaw; k.pitch = pitch; k.zoom = zoom; k.blur = blur; k.flair = flair;
+FN(jboolean, stageDraw)(JNIEnv*, jclass, jint w, jint h, jfloat yaw, jfloat pitch, jfloat zoom, jboolean blur, jboolean flair, jboolean poly) {
+    StageLook k; k.yaw = yaw; k.pitch = pitch; k.zoom = zoom; k.blur = blur; k.flair = flair; k.poly = poly;
     return StageGl::get().draw(w, h, k);
 }

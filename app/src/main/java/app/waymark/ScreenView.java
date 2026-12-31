@@ -19,7 +19,7 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
     volatile Emulator emulator;
     volatile int crt = 0;
     volatile boolean wholeScreen;           // landscape: use the full height, centred
-    volatile boolean deep, blur = true, flair = true;      // the 3D mod, and its blurred distance
+    volatile boolean deep, poly, blur = true, flair = true;      // the 3D mod, and its blurred distance
     volatile float yaw, pitch = 50, zoom = 1, turnX, turnY;   // the camera; turn: how far the stick is pushed
     private long lastTurn;
     private int program, texture, texW, texH, picW = 256, picH = 224, viewW, viewH;
@@ -74,7 +74,7 @@ final class ScreenView extends GLSurfaceView implements GLSurfaceView.Renderer, 
         lastTurn = now;
         if (turnX != 0 || turnY != 0) turn(turnX * 80 * dt, turnY * 50 * dt);
         if (deep) {
-            if (Native.stageDraw(viewW, viewH, yaw, pitch, zoom, blur, flair)) return;
+            if (Native.stageDraw(viewW, viewH, yaw, pitch, zoom, blur, flair, poly)) return;
             GLES20.glViewport(0, 0, viewW, viewH);
         }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);

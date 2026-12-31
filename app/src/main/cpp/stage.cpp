@@ -221,7 +221,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 for (int e = 0; e < 256; e += 7) { const int k = look(i % W * PX + e % 16, i / W * PX + e / 16), c = k < 0 ? 0 : colors[k]; r += c & 31; g += c >> 5 & 31; b += c >> 10 & 31; }
                 open++; green += (g * 100 > r * 96 && g * 10 > b * 13) || std::min(r, std::min(g, b)) > 37 * 20;      // or snow
             }
-            wild = !indoors && open > 20 && green * 100 > open * (natural ? 20 : 32);
+            wild = !indoors && open > 20 && green * 100 > open * (natural ? 20 : there > 512 ? 32 : 55);       // a small garden is none
             // Its terraces are drawn in one picture with their cliffs; pulled apart they only leave gaps.
             int paint[8] = {}, all = 0;             // palettes of the ground, which the edges of cliffs share
             if (wild && !natural) for (auto& c : cells) if (c.walk) for (int q = 0; q < 4; q++) if (filled(c.b[q]) == 64) { paint[c.b[q] >> 10 & 7]++; all++; }
@@ -371,6 +371,25 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         // A large roof of leaves lies above the ground as one sheet, as high as the trunks below it are tall.
         std::fill(been.begin(), been.end(), 0);
         auto leaf = [&](int k) { const Cell& c = cells[size_t(k)]; return c.object && c.over; };
+        // Narrow strips along rock are part of its picture, such as ladders and the corner of a cliff.
+        auto stony = [&](int x, int y) { return in(x, y) && at(x, y).in && at(x, y).wall && !at(x, y).object; };
+        auto strips = [&](int wide, int tall, bool both, auto&& mine) {
+            std::vector<uint8_t> strip(size_t(W * H), 0);
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (mine(x, y)) {
+                int e = x;
+                while (mine(e, y)) e++;
+                const bool l = stony(x - 1, y), r = stony(e, y);
+                if (e - x <= wide && (both ? l && r : l || r)) for (int k = x; k < e; k++) strip[size_t(y * W + k)] = 1;
+                x = e;
+            }
+            for (int x = 0; x < W; x++) for (int y = 0; y < H; y++) if (strip[size_t(y * W + x)]) {
+                int e = y;
+                while (e < H && strip[size_t(e * W + x)]) e++;
+                if (e - y >= tall) for (int k = y; k < e; k++) flat(x, k);
+                y = e;
+            }
+        };
+        if (wild) strips(2, 3, true, [&](int x, int y) { return in(x, y) && leaf(y * W + x); });
         for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && leaf(i)) {
             const auto all = spread(i, leaf);
             int x0 = W, x1 = 0, y0 = H, y1 = 0, shut = 0;
@@ -392,6 +411,17 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 }
                 if (torn * 100 < int(all.size()) * 14) { for (int k : all) flat(k % W, k / W); continue; }
             }
+            if (wild && x1 - x0 <= 2 && y1 - y0 >= (x1 - x0 + 1) * 2 + 1) { for (int k : all) flat(k % W, k / W); continue; }       // a ladder
+            // Edges of rock have ragged pieces too, but rock on all sides.
+            if (wild && all.size() < 60) {
+                int rim = 0, stone = 0;
+                for (int k : all) for (int d = 0; d < 4; d++) {
+                    const int x = k % W + (d == 0) - (d == 1), y = k / W + (d == 2) - (d == 3);
+                    if (!in(x, y) || !at(x, y).in || leaf(y * W + x)) continue;
+                    rim++; stone += at(x, y).wall && !at(x, y).object;
+                }
+                if (stone * 100 >= rim * (shut * 3 < int(all.size()) ? 38 : 60)) { for (int k : all) flat(k % W, k / W); continue; }
+            }
             // A single tree stands on its trunk; without one, or in a wood, it is seen from above.
             const bool alone = all.size() < 30 || (x1 - x0 < 6 && y1 - y0 < 6);
             int house = 0;                              // cells that go on into something upright, like the eaves of a roof
@@ -401,7 +431,7 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             }
             // Edges of rock and the straight planks of a bridge also cover people at times. They stay where they are drawn.
             if (natural && house * 3 < int(all.size()) && ((tall.empty() && (all.size() < 10 || x1 - x0 <= 1)) || (y1 - y0 <= 4 && x1 - x0 >= 3 && int(all.size()) * 100 >= (x1 - x0 + 1) * (y1 - y0 + 1) * 70 && tall.size() * 4 < all.size()))) { for (int k : all) flat(k % W, k / W); continue; }
-            if (all.size() < 6 || shut * 3 < int(all.size()) || (alone && (!natural || tall.size() >= 2 || house * 3 >= int(all.size())))) continue;
+            if (all.size() < 6 || (shut * 3 < int(all.size()) && !wild) || (alone && (!natural || tall.size() >= 2 || house * 3 >= int(all.size())))) continue;
             Sheet s;
             s.cells = all; s.high = 32;
             if (tall.size() >= 4) { std::nth_element(tall.begin(), tall.begin() + long(tall.size() / 2), tall.end()); s.high = float(std::max(2, std::min(4, tall[tall.size() / 2])) * PX); }
@@ -409,6 +439,24 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             sheets.push_back(s);
         }
         edges(true);
+        // Scraps in the middle of rock or water are part of that picture, not things of their own.
+        if (wild) {
+            strips(4, 2, false, [&](int x, int y) { return in(x, y) && at(x, y).object && sheetOf[size_t(y * W + x)] < 0; });
+            std::fill(been.begin(), been.end(), 0);
+            auto loose = [&](int k) { return cells[size_t(k)].object && sheetOf[size_t(k)] < 0; };
+            for (int i = 0; i < W * H; i++) if (!been[size_t(i)] && loose(i)) {
+                const auto all = spread(i, loose);
+                if (all.size() > 60) continue;
+                int rim = 0, stone = 0, y0 = H, y1 = 0, shut = 0;
+                for (int k : all) { y0 = std::min(y0, k / W); y1 = std::max(y1, k / W); shut += input.cells[size_t(k / W * input.w + k % W)].closed; }
+                for (int k : all) for (int d = 0; d < 4; d++) {
+                    const int x = k % W + (d == 0) - (d == 1), y = k / W + (d == 2) - (d == 3);
+                    if (!in(x, y) || !at(x, y).in || loose(y * W + x)) continue;
+                    rim++; stone += (at(x, y).wall && !at(x, y).object) || sheetOf[size_t(y * W + x)] >= 0;
+                }
+                if (stone * 100 >= rim * (y1 - y0 >= 5 ? 30 : 45) || (y1 - y0 >= 5 && shut * 3 > int(all.size()) * 2)) for (int k : all) flat(k % W, k / W);
+            }
+        }
         for (auto& s : sheets) for (int k : s.cells) {
             Cell& c = cells[size_t(k)];
             // Only the layer in front is foliage; what is under it stays below.
@@ -1318,11 +1366,14 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
             if (hidden) continue;
             // The colours of the corner run back evenly, instead of a second, squeezed front.
             const float E = side < 0 ? X : X + PX, U = side < 0 ? X + 1.5f : X + PX - 1.5f, vt = base - float(r.tall * PX);
-            if (natural || roof > 5) {              // a long one shows what is on it, row by row
+            if (natural || roof > 5 || !indoors) {              // a long one shows what is on it, row by row
                 float ya = yb;
                 for (int i = 0; i < roof * 4; i++) {
-                    const float v0 = float((r.foot - r.tall + 1) * PX) - float(i) * 4 - 2, yc = yb + (y - yb) * float(i + 1) / float(roof * 4), za = front + (z - front) * float(i) / float(roof * 4), zc = front + (z - front) * float(i + 1) / float(roof * 4);
-                    quad({E, ya, za, U, v0, 0.62f, STAGE_OBJECT}, {E, yc, zc, U, v0, 0.62f, STAGE_OBJECT}, {E, yc, r.z, U, v0, 0.42f, STAGE_OBJECT}, {E, ya, r.z, U, v0, 0.42f, STAGE_OBJECT});
+                    // The picture of the front goes round the corner and back again, in its own size.
+                    auto turn = [&](float d) { d = std::fmod(d, 30.f); d = d > 15 ? 30 - d : d; return side < 0 ? X + 0.5f + d : X + PX - 0.5f - d; };
+                    const float yc = yb + (y - yb) * float(i + 1) / float(roof * 4), za = front + (z - front) * float(i) / float(roof * 4), zc = front + (z - front) * float(i + 1) / float(roof * 4);
+                    const float ua = turn(yb - ya), uc = std::fabs(turn(yb - yc) - ua) < 0.01f ? ua + 0.01f : turn(yb - yc);
+                    quad({E, ya, za, ua, base - (za - r.z), 0.66f, STAGE_SIDE}, {E, yc, zc, uc, base - (zc - r.z), 0.66f, STAGE_SIDE}, {E, yc, r.z, uc, base, 0.36f, STAGE_SIDE}, {E, ya, r.z, ua, base, 0.36f, STAGE_SIDE});
                     ya = yc;
                 }
                 continue;
@@ -1364,16 +1415,49 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
     }
     // Sheets of leaves, with a rim that follows their outline.
     for (size_t n = 0; n < sheets.size(); n++) {
-        const float z = sheets[n].high, THICK = 11;
+        const float z = sheets[n].high, THICK = 18;
         auto leafy = [&](int px, int py) {
             if (px < 0 || py < 0 || px >= W * PX || py >= H * PX) return true;
             return sheetOf[size_t((py / PX) * W + px / PX)] == int(n) && pixel(px, py);
+        };
+        // It is round: lower towards its outline. drop: for each corner of the 8 x 8 tiles.
+        const int TW = W * 2, TH = H * 2;
+        std::vector<uint8_t> away(size_t(TW * TH), 9);
+        std::vector<int> edge_;
+        for (int ty = 0; ty < TH; ty++) for (int tx = 0; tx < TW; tx++) {
+            bool full = sheetOf[size_t(ty / 2 * W + tx / 2)] == int(n);
+            for (int e = 0; e < 4 && full; e++) full = pixel(tx * 8 + 1 + e % 2 * 5, ty * 8 + 1 + e / 2 * 5) || pixel(tx * 8 + 3, ty * 8 + 4);
+            if (!full) { away[size_t(ty * TW + tx)] = 0; edge_.push_back(ty * TW + tx); }
+        }
+        for (size_t i = 0; i < edge_.size(); i++) {
+            const int k = edge_[i], d = away[size_t(k)];
+            if (d >= 5) break;
+            for (int e = 0; e < 9; e++) {
+                const int tx = k % TW + e % 3 - 1, ty = k / TW + e / 3 - 1;
+                if (tx < 0 || ty < 0 || tx >= TW || ty >= TH || away[size_t(ty * TW + tx)] <= d + 1) continue;
+                away[size_t(ty * TW + tx)] = uint8_t(d + 1); edge_.push_back(ty * TW + tx);
+            }
+        }
+        auto drop = [&](int cx, int cy) {
+            int d = 9;
+            for (int e = 0; e < 4; e++) { const int tx = cx - e % 2, ty = cy - e / 2; if (tx >= 0 && ty >= 0 && tx < TW && ty < TH) d = std::min(d, int(away[size_t(ty * TW + tx)])); }
+            static const float by[6] = {13, 7.5f, 3.5f, 1.2f, 0.3f, 0};
+            return std::min(by[std::min(d, 5)], z * 0.45f);
+        };
+        auto dropAt = [&](float px, float py) {
+            const int cx = std::min(TW - 1, int(px) / 8), cy = std::min(TH - 1, int(py) / 8);
+            const float f = px / 8 - float(cx), g = py / 8 - float(cy);
+            return (drop(cx, cy) * (1 - f) + drop(cx + 1, cy) * f) * (1 - g) + (drop(cx, cy + 1) * (1 - f) + drop(cx + 1, cy + 1) * f) * g;
         };
         for (int k : sheets[n].cells) {
             const int x = k % W, y = k / W;
             const float X = float(x * PX), Y = float(y * PX), l = at(x, y).level + z;
             out->front[size_t(k)] = Y + PX + l; out->hides[size_t(k)] = 1;
-            quad({X, Y + l, l, X, Y, 1, STAGE_OBJECT}, {X + PX, Y + l, l, X + PX, Y, 1, STAGE_OBJECT}, {X + PX, Y + PX + l, l, X + PX, Y + PX, 1, STAGE_OBJECT}, {X, Y + PX + l, l, X, Y + PX, 1, STAGE_OBJECT});
+            for (int q = 0; q < 4; q++) {
+                const int cx = x * 2 + q % 2, cy = y * 2 + q / 2;
+                auto corner = [&](int i, int j) { const float d = drop(cx + i, cy + j), px = float((cx + i) * 8), py = float((cy + j) * 8); return StageVertex{px, py + l - d, l - d, px, py, 1 - d * 0.017f, STAGE_OBJECT}; };
+                quad(corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
+            }
             for (int side = 0; side < 4; side++) for (int row = 0; row < PX; row++) for (int i = 0, from = -1; i <= PX; i++) {
                 const bool across = side < 2;                // 0 south, 1 north, 2 east, 3 west
                 const int px = x * PX + (across ? i : row), py = y * PX + (across ? row : i);
@@ -1382,12 +1466,15 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
                 if (edge || from < 0) continue;
                 const float a = float(from), b = float(i), r = float(row);
                 from = -1;
+                // The leaves of the top go on down the side, as in a mirror.
                 if (across) {
-                    const float yy = Y + r + (side ? 0 : 1) + l, V = Y + r + 0.5f, s = side ? 0.45f : 0.66f;
-                    quad({X + a, yy, l, X + a, V, s, STAGE_OBJECT}, {X + b, yy, l, X + b, V, s, STAGE_OBJECT}, {X + b, yy, l - THICK, X + b, V, s * 0.7f, STAGE_OBJECT}, {X + a, yy, l - THICK, X + a, V, s * 0.7f, STAGE_OBJECT});
+                    const float yy = Y + r + (side ? 0.f : 1.f), V = Y + r + 0.5f, W2 = V + (side ? THICK : -THICK), s = side ? 0.5f : 0.74f;
+                    const float za = l - dropAt(X + a, yy), zb = l - dropAt(X + b, yy);
+                    quad({X + a, yy + za, za, X + a, V, s, STAGE_SIDE}, {X + b, yy + zb, zb, X + b, V, s, STAGE_SIDE}, {X + b, yy + zb, zb - THICK, X + b, W2, s * 0.42f, STAGE_SIDE}, {X + a, yy + za, za - THICK, X + a, W2, s * 0.42f, STAGE_SIDE});
                 } else {
-                    const float xx = X + r + (side == 2 ? 1 : 0), U = X + r + 0.5f;
-                    quad({xx, Y + a + l, l, U, Y + a, 0.58f, STAGE_OBJECT}, {xx, Y + b + l, l, U, Y + b, 0.58f, STAGE_OBJECT}, {xx, Y + b + l, l - THICK, U, Y + b, 0.42f, STAGE_OBJECT}, {xx, Y + a + l, l - THICK, U, Y + a, 0.42f, STAGE_OBJECT});
+                    const float xx = X + r + (side == 2 ? 1.f : 0.f), U = X + r + 0.5f, U2 = U + (side == 2 ? -THICK : THICK);
+                    const float za = l - dropAt(xx, Y + a), zb = l - dropAt(xx, Y + b);
+                    quad({xx, Y + a + za, za, U, Y + a, 0.64f, STAGE_SIDE}, {xx, Y + b + zb, zb, U, Y + b, 0.64f, STAGE_SIDE}, {xx, Y + b + zb, zb - THICK, U2, Y + b, 0.27f, STAGE_SIDE}, {xx, Y + a + za, za - THICK, U2, Y + a, 0.27f, STAGE_SIDE});
                 }
             }
         }
@@ -1523,6 +1610,41 @@ std::shared_ptr<StageMap> Stage::build(const StageInput& input, const uint8_t* t
         }
         v.insert(v.begin() + long(out->standing), under.begin(), under.end());
         out->standing += under.size();
+        // Nobody can see this ground in the game. Under leaves and inside a thicket it gets dark within a few steps,
+        // so that it does not look like a clearing.
+        std::vector<uint8_t> cover(size_t(W * H), 0), deep(size_t(W * H), 9);
+        std::vector<int> todo;
+        for (int i = 0; i < W * H; i++) {
+            const Cell& c = cells[size_t(i)];
+            cover[size_t(i)] = sheetOf[size_t(i)] >= 0 ? 2 : (natural || ragged[size_t(i)]) && c.object && !bedCell[size_t(i)] ? 1 : 0;
+            if (!cover[size_t(i)]) { deep[size_t(i)] = 0; todo.push_back(i); }
+        }
+        for (size_t i = 0; i < todo.size(); i++) {
+            const int k = todo[i], d = deep[size_t(k)];
+            if (d >= 4) break;
+            for (int e = 0; e < 4; e++) {
+                const int x = k % W + (e == 0) - (e == 1), y = k / W + (e == 2) - (e == 3);
+                if (in(x, y) && deep[size_t(y * W + x)] > d + 1) { deep[size_t(y * W + x)] = uint8_t(d + 1); todo.push_back(y * W + x); }
+            }
+        }
+        auto shadeAt = [&](int cx, int cy) {            // at a corner of the cells
+            float sum = 0; int n = 0;
+            static const float leaves[5] = {1, 0.60f, 0.36f, 0.22f, 0.15f}, thing[5] = {1, 0.82f, 0.55f, 0.34f, 0.22f};
+            for (int e = 0; e < 4; e++) {
+                const int x = cx - e % 2, y = cy - e / 2;
+                if (!in(x, y)) continue;
+                const size_t k = size_t(y * W + x);
+                const int d = deep[k] < 4 ? deep[k] : 4;
+                sum += cover[k] == 2 ? leaves[d] : thing[d]; n++;
+            }
+            return n ? sum / float(n) : 1.f;
+        };
+        for (size_t i = 0; i + 2 < out->standing; i += 3) {
+            const float mx = (v[i].x + v[i + 1].x + v[i + 2].x) / 3, my = (v[i].y - v[i].z + v[i + 1].y - v[i + 1].z + v[i + 2].y - v[i + 2].z) / 3;
+            const int x = int(mx) / PX, y = int(my) / PX;
+            if (!in(x, y) || !cover[size_t(y * W + x)]) continue;
+            for (size_t e = i; e < i + 3; e++) v[e].shade *= shadeAt(int(std::lround(v[e].x / PX)), int(std::lround((v[e].y - v[e].z) / PX)));
+        }
     }
     // Under the open sky? There is green to walk on, and no large dark around it.
     {
@@ -1837,6 +1959,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     std::vector<StageSpriteVertex> edges, tops;
     struct Place { float x0, y0, x1, y1, depth; };
     std::vector<Place> placed;                      // the figures so far
+    const bool round = solid;
     auto face = [](std::vector<StageSpriteVertex>& to, const StageSpriteVertex& a, const StageSpriteVertex& b, const StageSpriteVertex& c, const StageSpriteVertex& d) { to.insert(to.end(), {a, b, c, a, c, d}); };
     std::vector<Known> people;
     std::vector<int> who(size_t(320 * 320));        // per group: which pixel of which tile is seen at a place; -1: none
@@ -1915,6 +2038,42 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
         auto X = [&](int x) { return camX + float(x); };
         auto Z = [&](int y) { return z + foot[g] - float(y); };
         auto next = [](int a, int b, int step) { return a >= 0 && b >= 0 && (b - a == step); };
+        if (round && role[g] == 0) {
+            // A solid figure: as thick as it is far from the outline, like something made of clay.
+            constexpr int THICK = 6;
+            std::vector<uint8_t> far(size_t((gw + 2) * (gh + 2)), 0);
+            const int fw = gw + 2;
+            for (int i = 0; i < (gw + 2) * (gh + 2); i++) far[size_t(i)] = who[size_t(i)] >= 0 ? 99 : 0;
+            for (int j = 1; j <= gh; j++) for (int i = 1; i <= gw; i++) { uint8_t& d = far[size_t(j * fw + i)]; if (d) d = uint8_t(std::min({int(d), far[size_t(j * fw + i - 1)] + 2, far[size_t((j - 1) * fw + i)] + 2, far[size_t((j - 1) * fw + i - 1)] + 3, far[size_t((j - 1) * fw + i + 1)] + 3})); }
+            for (int j = gh; j > 0; j--) for (int i = gw; i > 0; i--) { uint8_t& d = far[size_t(j * fw + i)]; if (d) d = uint8_t(std::min({int(d), far[size_t(j * fw + i + 1)] + 2, far[size_t((j + 1) * fw + i)] + 2, far[size_t((j + 1) * fw + i + 1)] + 3, far[size_t((j + 1) * fw + i - 1)] + 3})); }
+            // Evened out twice, or every pixel would catch the light in its own way.
+            std::vector<float> high(far.size(), 0), soft(far.size(), 0);
+            for (size_t i = 0; i < far.size(); i++) { const float t = 1 - std::min(1.f, float(far[i]) / 2 / float(THICK)); high[i] = float(THICK) * std::sqrt(1 - t * t); }
+            for (int pass = 0; pass < 2; pass++) {
+                for (int j = 1; j <= gh; j++) for (int i = 1; i <= gw; i++) if (far[size_t(j * fw + i)]) {
+                    float sum = 0;
+                    for (int e = 0; e < 9; e++) sum += high[size_t((j + e / 3 - 1) * fw + i + e % 3 - 1)];
+                    soft[size_t(j * fw + i)] = sum / 9;
+                }
+                high.swap(soft);
+            }
+            auto bulge = [&](int i, int j) {        // at a corner of the pixels
+                float sum = 0;
+                for (int e = 0; e < 4; e++) { const size_t k = size_t((j + 1 - e / 2) * fw + i + 1 - e % 2); if (!far[k]) return 0.f; sum += high[k]; }
+                return sum / 4;
+            };
+            for (int j = 0; j < gh; j++) for (int i = 0; i < gw; i++) {
+                const int c = who[size_t((j + 1) * fw + i + 1)];
+                if (c < 0) continue;
+                const float pal = float(c >> 16), u = float(c & 255) + 0.5f, v = float(c >> 8 & 255) + 0.5f;
+                const float h[4] = {bulge(i, j), bulge(i + 1, j), bulge(i + 1, j + 1), bulge(i, j + 1)}, l = X(x0 + i), r = X(x0 + i + 1), t = Z(y0 + j), b = Z(y0 + j + 1), m0 = y - 2;
+                for (int side = 0; side < 2; side++) {
+                    const float s = side ? -1.f : 1.f;
+                    face(side ? edges : f.sprites, {l, m0 + s * h[0], t, u, v, pal, ground}, {r, m0 + s * h[1], t, u, v, pal, ground}, {r, m0 + s * h[2], b, u, v, pal, ground}, {l, m0 + s * h[3], b, u, v, pal, ground});
+                }
+            }
+            continue;
+        }
         for (int py = y0; py < y1; py++) {
             for (int kind = 0; kind < 2; kind++)    // 0: the front, 1: upper edges
                 if (kind && role[g] == 2) break;

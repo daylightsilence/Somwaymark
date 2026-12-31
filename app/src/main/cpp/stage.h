@@ -1,6 +1,7 @@
 // The 3D mod for Chrono Trigger and Lufia II: reads the map, the walls, the walking levels and the sprites from
 // the console's memory after each frame and turns them into a scene. No drawing happens here.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -9,7 +10,7 @@
 #include "../../../../core/view.h"
 
 struct StageVertex { float x, y, z, u, v; float shade, kind; };       // map pixels; y: south, z: up; u, v: place in the map picture
-enum StageKind { STAGE_GROUND = 0, STAGE_OBJECT = 1, STAGE_FILL = 2 };
+enum StageKind { STAGE_GROUND = 0, STAGE_OBJECT = 1, STAGE_FILL = 2, STAGE_SIDE = 3 };    // SIDE: of something that stands; never see-through where its picture has a gap
 
 struct StageMap {
     int w = 0, h = 0;                              // cells of 16 pixels
@@ -78,6 +79,7 @@ class Stage {
 public:
     static Stage& get();
     bool wanted = false;                           // set on the emulation thread
+    std::atomic<bool> solid{false};                // figures with a round body, for the polygon style
     void reset();                                  // another game or state
     void moved() { camKnown_ = false; people_.clear(); }            // went back in time
     // After a frame. picture: 256 x 224 before markers were drawn on it.
