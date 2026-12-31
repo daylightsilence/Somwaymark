@@ -494,7 +494,8 @@ public final class GameActivity extends Activity implements PadView.Listener {
                 Ui.add(l, Ui.row(this, Ui.button(this, "Look lower", false, () -> camera(0, -4, 1)), Ui.button(this, "Look higher", false, () -> camera(0, 4, 1))), 6);
                 Ui.add(l, Ui.row(this, Ui.button(this, "Closer", false, () -> camera(0, 0, 1.15f)), Ui.button(this, "Farther", false, () -> camera(0, 0, 1 / 1.15f))), 6);
                 Ui.add(l, Ui.button(this, "Camera back to the middle", false, () -> { screen.yaw = 0; screen.pitch = 50; screen.zoom = 1; camera(0, 0, 1); }), 6);
-                note(l, "3D now: " + Native.stageWhy());
+                String trouble = Native.stageTrouble();
+                note(l, "3D now: " + Native.stageWhy() + (trouble.isEmpty() ? "" : "\nProblem on this device: " + trouble));
                 head(l, "Record places");
                 boolean rec = prefs.getBoolean("places", false);
                 int have = emu.places.count();

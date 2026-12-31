@@ -44,6 +44,7 @@ final class Native {
     static native String stageWhy();
     static native long spot();
     static native byte[] scene();
+    static native String stageTrouble();
     static native void stageLost();
     static native boolean stageDraw(int w, int h, float yaw, float pitch, float zoom, boolean blur, boolean flair, boolean poly);
     private Native() {}

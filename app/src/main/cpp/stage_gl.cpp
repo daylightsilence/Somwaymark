@@ -6,15 +6,25 @@
 #include <string>
 #ifdef __ANDROID__
 #include <android/log.h>
-#define SAY(...) __android_log_print(ANDROID_LOG_ERROR, "Waymark", __VA_ARGS__)
+#define LOG(t) __android_log_print(ANDROID_LOG_ERROR, "Waymark", "%s", t)
 #else
 #include <cstdio>
-#define SAY(...) (std::fprintf(stderr, __VA_ARGS__), std::fputc('\n', stderr))
+#define LOG(t) std::fprintf(stderr, "%s\n", t)
 #endif
+#include <cstdio>
+#include <mutex>
+
+namespace {
+// The first thing that went wrong, for the menu: nobody can read a log on a handheld.
+std::mutex troubleLock;
+std::string trouble, chip;
+void say(const std::string& t) { LOG(t.c_str()); std::lock_guard<std::mutex> l(troubleLock); if (trouble.empty()) trouble = t.substr(0, 300); }
+}
+std::string StageGl::state() { std::lock_guard<std::mutex> l(troubleLock); return trouble.empty() ? "" : trouble + " (" + chip + ")"; }
 
 namespace {
 constexpr float KY = 1.2f, KZ = 1.25f;             // one pixel of ground or height, in the scene
-const char* HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp usampler2D;\n";
+const char* HEAD = "#version 300 es\n", *CARTOON = "#define CARTOON\n", *HEAD2 = "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp usampler2D;\n";
 
 // The map picture, split into what lies on the ground and what stands on it.
 const char* V_FULL = R"(out vec2 uv;
@@ -68,7 +78,7 @@ vec3 sunlit(vec3 c, vec2 where) {
 }
 )";
 // The cartoon style: light in two tones with a soft step between them, warm in the sun and violet in the shade.
-const char* LIGHT = R"(uniform float poly;
+const char* LIGHT = R"(
 in vec3 spot;
 vec3 tone(float d) { return mix(vec3(0.70, 0.66, 0.84), vec3(1.07, 1.05, 1.00), smoothstep(0.42, 0.50, d)); }
 vec3 vivid(vec3 c) {                  // clear colours, as painted
@@ -86,6 +96,7 @@ vec4 pick(sampler2D t, vec2 uv) {
     return texture(t, p / 1024.0);
 }
 // Brush strokes: of four patches around a point the calmest one gives the colour. Noise goes, edges stay and get round.
+#ifdef CARTOON
 vec4 paint(sampler2D t, vec2 uv, float size) {
     vec4 sum = vec4(0.0); float all = 0.0;
     for (int q = 0; q < 4; q++) {
@@ -98,6 +109,7 @@ vec4 paint(sampler2D t, vec2 uv, float size) {
     }
     return sum / all;
 }
+#endif
 float near(vec2 p) {
     vec2 d = max(max(window.xy - p, p - window.zw), vec2(0.0));
     return 1.0 - smoothstep(40.0, 150.0, length(d));
@@ -106,7 +118,9 @@ float near(vec2 p) {
 const char* F_MAP = R"(in vec2 uv; in vec2 place; flat in float kind; in float shade;
 uniform vec3 add; uniform float scale, bright;
 uniform vec4 focus;                   // depth of the sharp part, reach, strength
+#ifdef CARTOON
 uniform vec3 haze;
+#endif
 out vec4 color;
 void main() {
     float n = near(place);
@@ -121,7 +135,8 @@ void main() {
     if (c.a < 0.5) discard;
     vec3 light = vec3(shade);
     vec3 tint = c.rgb / c.a;
-    if (poly > 0.5) {
+#ifdef CARTOON
+    {
         bool stands = kind > 0.5 && kind < 1.5 || kind > 2.5;
         vec4 p = stands ? paint(object, uv, 0.80) : paint(ground, uv, 1.25);
         tint = vivid(p.a > 0.01 ? p.rgb / p.a : tint);
@@ -129,8 +144,11 @@ void main() {
         float d = 0.5 + 0.5 * dot(face, normalize(vec3(-0.50, 0.42, 0.75)));
         light = tone(d - 0.19) * mix(1.0, shade, 0.55);
     }
-    vec3 k = sunlit(clamp((tint + add) * scale, 0.0, 1.0), place) * bright * light * (poly > 0.5 ? 1.0 : n);
-    if (poly > 0.5) k = mix(haze, k, n);
+    vec3 k = sunlit(clamp((tint + add) * scale, 0.0, 1.0), place) * bright * light;
+    k = mix(haze, k, n);
+#else
+    vec3 k = sunlit(clamp((tint + add) * scale, 0.0, 1.0), place) * bright * light * n;
+#endif
     float z = 1.0 / gl_FragCoord.w;
     color = vec4(k, clamp((abs(z - focus.x) - focus.y * 0.35) / focus.y, 0.0, 1.0) * focus.z);
 })";
@@ -270,6 +288,7 @@ void main() {
     color = vec4(tone.rgb, a);
 })";
 const char* F_FINAL = R"(in vec2 uv; uniform sampler2D scene, soft, shine; uniform float glow, flair, wide; out vec4 color;
+#ifdef CARTOON
 uniform highp sampler2D depth; uniform vec4 ink;      // near, far, 1 with outlines, pixels of the screen for one of the map
 float away(vec2 p) { float z = texture(depth, p).r * 2.0 - 1.0; return 2.0 * ink.x * ink.y / (ink.y + ink.x - z * (ink.y - ink.x)); }
 float line(vec2 p) {                              // where something ends before what lies behind it
@@ -279,6 +298,8 @@ float line(vec2 p) {                              // where something ends before
     m = max(m, min(away(p + vec2(0.0, s.y)), far) + min(away(p - vec2(0.0, s.y)), far) - 2.0 * d);
     return smoothstep(4.0, 8.0, m);
 }
+#endif
+
 float ring(vec2 p, vec2 at, float size) {        // a soft disc with a brighter rim
     float d = length(p - at) / size;
     return smoothstep(1.06, 0.90, d) * (0.55 + 0.45 * smoothstep(0.55, 0.98, d));
@@ -286,7 +307,9 @@ float ring(vec2 p, vec2 at, float size) {        // a soft disc with a brighter 
 void main() {
     vec4 a = texture(scene, uv), b = texture(soft, uv);
     vec3 c = mix(a.rgb, b.rgb, clamp(max(a.a, b.a * 0.8), 0.0, 1.0));
-    if (ink.z > 0.5) c = mix(c, c * vec3(0.20, 0.15, 0.24), line(uv) * 0.92);
+#ifdef CARTOON
+    c = mix(c, c * vec3(0.20, 0.15, 0.24), line(uv) * 0.92);
+#endif
     c += max(b.rgb - 0.62, 0.0) * 0.55 * glow;
     if (flair > 0.0) {
         vec3 more = texture(shine, uv).rgb * (0.28 + 0.26 * sky.x);
@@ -327,14 +350,14 @@ void main() {
     color = texture(flat_, (floor(p) + 0.5 + (f - clamp(f, -hold, hold)) * s) / src);
 })";
 
-GLuint shader(GLenum type, const char* a, const char* b = "") {
+GLuint shader(GLenum type, const char* a, const char* b = "", bool cartoon = false) {
     GLuint s = glCreateShader(type);
-    const char* parts[3] = {HEAD, a, b};
-    glShaderSource(s, 3, parts, nullptr);
+    const char* parts[5] = {HEAD, cartoon ? CARTOON : "", HEAD2, a, b};
+    glShaderSource(s, 5, parts, nullptr);
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char t[1024] = ""; glGetShaderInfoLog(s, sizeof t, nullptr, t); SAY("3D shader: %s", t); }
+    if (!ok) { char t[1024] = ""; glGetShaderInfoLog(s, sizeof t, nullptr, t); say(std::string("shader: ") + t); }
     return s;
 }
 GLuint program(GLuint v, GLuint f) {
@@ -344,8 +367,16 @@ GLuint program(GLuint v, GLuint f) {
     GLint ok = 0;
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
     glDeleteShader(v); glDeleteShader(f);
-    if (!ok) { char t[1024] = ""; glGetProgramInfoLog(p, sizeof t, nullptr, t); SAY("3D program: %s", t); return 0; }
+    if (!ok) { char t[1024] = ""; glGetProgramInfoLog(p, sizeof t, nullptr, t); say(std::string("program: ") + t); return 0; }
     return p;
+}
+void layout(GLuint& va, GLuint& vb) {
+    glGenVertexArrays(1, &va); glGenBuffers(1, &vb);
+    glBindVertexArray(va); glBindBuffer(GL_ARRAY_BUFFER, vb);
+    for (GLuint i = 0; i < 3; i++) glEnableVertexAttribArray(i);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, nullptr);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 28, reinterpret_cast<void*>(12));
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 28, reinterpret_cast<void*>(20));
 }
 GLint U(GLuint p, const char* n) { return glGetUniformLocation(p, n); }
 void bind(int unit, GLuint t) { glActiveTexture(GLenum(GL_TEXTURE0 + unit)); glBindTexture(GL_TEXTURE_2D, t); }
@@ -369,26 +400,26 @@ StageGl& StageGl::get() { static StageGl g; return g; }
 bool StageGl::setup() {
     if (tried_) return ready_;
     tried_ = true;
+    { const char* n = reinterpret_cast<const char*>(glGetString(GL_RENDERER)); std::lock_guard<std::mutex> l(troubleLock); chip = n ? n : "?"; trouble.clear(); }
     const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-    if (!version || !std::strstr(version, "ES 3")) { SAY("3D needs OpenGL ES 3, this is %s", version ? version : "?"); return false; }
+    if (!version || !std::strstr(version, "ES 3")) { say(std::string("needs OpenGL ES 3, this is ") + (version ? version : "?")); return false; }
     pBake_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_BAKE));
-    pMap_ = program(shader(GL_VERTEX_SHADER, V_MAP), shader(GL_FRAGMENT_SHADER, (std::string(SKY) + SMOOTH + LIGHT).c_str(), F_MAP));
+    pMap_ = program(shader(GL_VERTEX_SHADER, V_MAP), shader(GL_FRAGMENT_SHADER, (std::string(SKY) + SMOOTH).c_str(), F_MAP));
     pShadow_ = program(shader(GL_VERTEX_SHADER, V_MAP), shader(GL_FRAGMENT_SHADER, SMOOTH, F_SHADOW));
-    pSprite_ = program(shader(GL_VERTEX_SHADER, V_SPRITE), shader(GL_FRAGMENT_SHADER, (std::string(SKY) + LIGHT).c_str(), F_SPRITE));
-    pFigure_ = program(shader(GL_VERTEX_SHADER, V_SPRITE), shader(GL_FRAGMENT_SHADER, (std::string(SKY) + LIGHT).c_str(), F_FIGURE));
+    pSprite_ = program(shader(GL_VERTEX_SHADER, V_SPRITE), shader(GL_FRAGMENT_SHADER, SKY, F_SPRITE));
     pMark_ = program(shader(GL_VERTEX_SHADER, V_MARK), shader(GL_FRAGMENT_SHADER, F_MARK));
     pBlur_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_BLUR));
     pFinal_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, SKY, F_FINAL));
     pShine_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_SHINE));
     pDust_ = program(shader(GL_VERTEX_SHADER, V_DUST), shader(GL_FRAGMENT_SHADER, F_DUST));
     pFlat_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, F_FLAT));
-    if (!pBake_ || !pMap_ || !pShadow_ || !pSprite_ || !pMark_ || !pBlur_ || !pFinal_ || !pFlat_ || !pShine_ || !pDust_ || !pFigure_) return false;
+    if (!pBake_ || !pMap_ || !pShadow_ || !pSprite_ || !pMark_ || !pBlur_ || !pFinal_ || !pFlat_ || !pShine_ || !pDust_) return false;
+    polyTried_ = polyReady_ = false;
     glActiveTexture(GL_TEXTURE0);
     tWords_ = texture(GL_RG16UI, 128, 128, GL_NEAREST);
     tPart_ = texture(GL_R8UI, 1024, 1024, GL_NEAREST);
     tTiles_ = texture(GL_R8UI, 256, 256, GL_NEAREST);
     tObjects_ = texture(GL_R8UI, 128, 256, GL_NEAREST);
-    tFigures_ = texture(GL_RGBA8, StageFrame::ATLAS, StageFrame::ATLAS, GL_LINEAR);
     tColors_ = texture(GL_RGBA8, 256, 1, GL_NEAREST);
     tFlat_ = texture(GL_RGBA8, 256, 224, GL_LINEAR);
     glGenFramebuffers(1, &fBaked_);
@@ -399,41 +430,55 @@ bool StageGl::setup() {
     }
     const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     glDrawBuffers(2, both);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { SAY("3D: no map picture"); return false; }
-    auto layout = [](GLuint& va, GLuint& vb) {
-        glGenVertexArrays(1, &va); glGenBuffers(1, &vb);
-        glBindVertexArray(va); glBindBuffer(GL_ARRAY_BUFFER, vb);
-        for (GLuint i = 0; i < 3; i++) glEnableVertexAttribArray(i);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, nullptr);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 28, reinterpret_cast<void*>(12));
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 28, reinterpret_cast<void*>(20));
-    };
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { say("no map picture"); return false; }
     layout(vaMap_, vbMap_);
     layout(vaSprite_, vbSprite_);
-    layout(vaFigure_, vbFigure_);
     glGenVertexArrays(1, &vaNone_);
     tilesStamp_ = objectsStamp_ = 0;
     shown_.reset(); focusMap_.reset();
     w_ = h_ = 0; everBaked_ = false;
-    tScene_ = 0;
+    tScene_ = tDepth_ = rDepth_ = 0; erred_ = false;
     return ready_ = true;
 }
 
-bool StageGl::sizes(int w, int h) {
-    if (w == w_ && h == h_) return true;
+// The cartoon style has programs of its own. Whatever a device thinks of them, the other style does not notice.
+bool StageGl::cartoon() {
+    if (polyTried_) return polyReady_;
+    polyTried_ = true;
+    const std::string paint = std::string(SKY) + SMOOTH + LIGHT, light = std::string(SKY) + LIGHT;
+    pMapP_ = program(shader(GL_VERTEX_SHADER, V_MAP), shader(GL_FRAGMENT_SHADER, paint.c_str(), F_MAP, true));
+    pFigure_ = program(shader(GL_VERTEX_SHADER, V_SPRITE), shader(GL_FRAGMENT_SHADER, light.c_str(), F_FIGURE, true));
+    pFinalP_ = program(shader(GL_VERTEX_SHADER, V_FULL), shader(GL_FRAGMENT_SHADER, SKY, F_FINAL, true));
+    if (!pMapP_ || !pFigure_ || !pFinalP_) return false;
+    glActiveTexture(GL_TEXTURE0);
+    tFigures_ = texture(GL_RGBA8, StageFrame::ATLAS, StageFrame::ATLAS, GL_LINEAR);
+    layout(vaFigure_, vbFigure_);
+    glBindVertexArray(0);
+    return polyReady_ = true;
+}
+
+bool StageGl::sizes(int w, int h, bool poly) {
+    if (w == w_ && h == h_ && poly == depthPoly_) return true;
     if (tScene_) {
-        glDeleteTextures(1, &tScene_); glDeleteTextures(2, tBlur_); glDeleteTextures(1, &tDepth_);
+        glDeleteTextures(1, &tScene_); glDeleteTextures(2, tBlur_); if (tDepth_) glDeleteTextures(1, &tDepth_);
+        if (rDepth_) glDeleteRenderbuffers(1, &rDepth_);
         glDeleteFramebuffers(1, &fScene_); glDeleteFramebuffers(2, fBlur_);
         glDeleteTextures(2, tGlow_); glDeleteFramebuffers(2, fGlow_);
     }
-    w_ = w; h_ = h;
+    w_ = w; h_ = h; depthPoly_ = poly; tDepth_ = rDepth_ = 0;
     glActiveTexture(GL_TEXTURE0);
     tScene_ = texture(GL_RGBA8, w, h, GL_LINEAR);
-    tDepth_ = texture(GL_DEPTH24_STENCIL8, w, h, GL_NEAREST);
+    if (poly) tDepth_ = texture(GL_DEPTH24_STENCIL8, w, h, GL_NEAREST);       // the ink lines are found in it
+    else {
+        glGenRenderbuffers(1, &rDepth_);
+        glBindRenderbuffer(GL_RENDERBUFFER, rDepth_);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+    }
     glGenFramebuffers(1, &fScene_);
     glBindFramebuffer(GL_FRAMEBUFFER, fScene_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tScene_, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, tDepth_, 0);
+    if (poly) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, tDepth_, 0);
+    else glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rDepth_);
     bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     glGenFramebuffers(2, fBlur_);
     for (int i = 0; i < 2; i++) {
@@ -449,7 +494,7 @@ bool StageGl::sizes(int w, int h) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tGlow_[i], 0);
         ok &= glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     }
-    if (!ok) SAY("3D: no drawing surface of %d x %d", w, h);
+    if (!ok) say("no drawing surface of " + std::to_string(w) + " x " + std::to_string(h));
     return ok;
 }
 
@@ -507,7 +552,7 @@ void StageGl::bake() {
     glBindVertexArray(vaSprite_);
     glBindBuffer(GL_ARRAY_BUFFER, vbSprite_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(f_.sprites.size() * sizeof(StageSpriteVertex)), f_.sprites.data(), GL_STREAM_DRAW);
-    if (!f_.figs.empty()) {
+    if (polyReady_ && !f_.figs.empty()) {
         glBindVertexArray(vaFigure_);
         glBindBuffer(GL_ARRAY_BUFFER, vbFigure_);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(f_.figs.size() * sizeof(StageSpriteVertex)), f_.figs.data(), GL_STREAM_DRAW);
@@ -526,8 +571,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
         glUseProgram(p);
         glUniformMatrix4fv(U(p, "mvp"), 1, GL_FALSE, mvp);
         glUniform4f(U(p, "focus"), far, reach, look.blur && !look.poly ? 1.f : 0.f, 0);
-        glUniform1f(U(p, "poly"), look.poly ? 1.f : 0.f);
-        glUniform3fv(U(p, "haze"), 1, haze_);
+        if (look.poly) glUniform3fv(U(p, "haze"), 1, haze_);
         glUniform1f(U(p, "bright"), f_.bright);
         glUniform4f(U(p, "sky"), sun_, time_, night_, 0);
     };
@@ -536,12 +580,13 @@ void StageGl::world(const float* mvp, const StageLook& look) {
         glUniform4f(U(p, "window"), f_.camX, f_.camY, f_.camX + 256, f_.camY + 224);
         bind(0, tBaked_[0]); bind(1, tBaked_[1]);
     };
+    const GLuint map = look.poly ? pMapP_ : pMap_;
     const GLsizei sprites = GLsizei(f_.tops), fronts = GLsizei(f_.edges);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDepthMask(GL_TRUE);
     // Ground, then what stands on it.
-    common(pMap_); mapInputs(pMap_);
-    glUniform3fv(U(pMap_, "add"), 1, f_.addBg); glUniform1f(U(pMap_, "scale"), f_.halfBg);
-    glUniform3f(U(pMap_, "lean"), 0, 0, 0);
+    common(map); mapInputs(map);
+    glUniform3fv(U(map, "add"), 1, f_.addBg); glUniform1f(U(map, "scale"), f_.halfBg);
+    glUniform3f(U(map, "lean"), 0, 0, 0);
     glBindVertexArray(vaMap_);
     glDrawArrays(GL_TRIANGLES, 0, mapStanding_);
 
@@ -576,7 +621,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
 
-    common(pMap_); mapInputs(pMap_);
+    common(map); mapInputs(map);
     glBindVertexArray(vaMap_);
     glDrawArrays(GL_TRIANGLES, mapStanding_, mapCount_ - mapStanding_);
 
@@ -586,7 +631,7 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     glUniform1f(U(pSprite_, "dark"), 0);
     glUniform3f(U(pSprite_, "lean"), 0, 0, 0);
     if (sprites) glDrawArrays(GL_TRIANGLES, 0, sprites);
-    if (!f_.figs.empty()) {
+    if (look.poly && !f_.figs.empty()) {
         common(pFigure_);
         glUniform3f(U(pFigure_, "lean"), 0, 0, 0);
         glUniform1i(U(pFigure_, "figures"), 0);
@@ -607,16 +652,19 @@ void StageGl::world(const float* mvp, const StageLook& look) {
     }
 }
 
-bool StageGl::draw(int width, int height, const StageLook& look) {
+bool StageGl::draw(int width, int height, const StageLook& wish) {
+    StageLook look = wish;
+    if (look.poly && polyTried_ && !polyReady_) look.poly = false;
     Stage::get().solid = look.poly;
     Stage::get().take(f_, seen_);
     GLint screen = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &screen);
     if (!f_.on || !f_.map || width < 16 || height < 16) return false;
     if (!setup()) { glBindFramebuffer(GL_FRAMEBUFFER, GLuint(screen)); return false; }
+    if (look.poly && !cartoon()) { look.poly = false; Stage::get().solid = false; f_.figs.clear(); }
     int w = width, h = height;
     if (h > 720) { w = std::max(1, w * 720 / h); h = 720; }             // fine enough for pixels this large
-    if (!sizes(w, h)) { glBindFramebuffer(GL_FRAMEBUFFER, GLuint(screen)); return false; }
+    if (!sizes(w, h, look.poly)) { glBindFramebuffer(GL_FRAMEBUFFER, GLuint(screen)); return false; }
     if (focusMap_ != f_.map && (!focusMap_ || focusMap_->words != f_.map->words)) focusZ_ = f_.focusZ;
     focusMap_ = f_.map;
     focusZ_ += (f_.focusZ - focusZ_) * 0.08f;
@@ -688,14 +736,15 @@ bool StageGl::draw(int width, int height, const StageLook& look) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, GLuint(screen));
     glViewport(0, 0, width, height);
-    glUseProgram(pFinal_);
-    glUniform1i(U(pFinal_, "shine"), 2); glUniform1f(U(pFinal_, "flair"), look.flair ? 1.f : 0.f); glUniform1f(U(pFinal_, "wide"), aspect);
-    glUniform4f(U(pFinal_, "sky"), sun_ * f_.bright, time_, night_, 0);
+    const GLuint end = look.poly ? pFinalP_ : pFinal_;
+    glUseProgram(end);
+    glUniform1i(U(end, "shine"), 2); glUniform1f(U(end, "flair"), look.flair ? 1.f : 0.f); glUniform1f(U(end, "wide"), aspect);
+    glUniform4f(U(end, "sky"), sun_ * f_.bright, time_, night_, 0);
     bind(2, tGlow_[1]);
-    glUniform1i(U(pFinal_, "depth"), 3); glUniform4f(U(pFinal_, "ink"), n, far, look.poly ? 1.f : 0.f, float(h) / tall);
-    bind(3, tDepth_);
-    glUniform1i(U(pFinal_, "scene"), 0); glUniform1i(U(pFinal_, "soft"), 1);
-    glUniform1f(U(pFinal_, "glow"), look.blur ? 1.f : 0.f);
+    if (look.poly) { glUniform1i(U(end, "depth"), 3); glUniform4f(U(end, "ink"), n, far, 1.f, float(h) / tall);
+    bind(3, tDepth_); }
+    glUniform1i(U(end, "scene"), 0); glUniform1i(U(end, "soft"), 1);
+    glUniform1f(U(end, "glow"), look.blur ? 1.f : 0.f);
     bind(0, tScene_); bind(1, tBlur_[1]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -704,7 +753,7 @@ bool StageGl::draw(int width, int height, const StageLook& look) {
         glUseProgram(pSprite_);
         glUniformMatrix4fv(U(pSprite_, "mvp"), 1, GL_FALSE, mvp);
         glUniform4f(U(pSprite_, "focus"), mvp[16], mvp[17], 0, 0); glUniform4f(U(pSprite_, "sky"), 0, time_, 0, 0);
-        glUniform1f(U(pSprite_, "poly"), 0); glUniform1f(U(pSprite_, "bright"), f_.bright); glUniform1f(U(pSprite_, "dark"), 0); glUniform3f(U(pSprite_, "lean"), 0, 0, 0);
+        glUniform1f(U(pSprite_, "bright"), f_.bright); glUniform1f(U(pSprite_, "dark"), 0); glUniform3f(U(pSprite_, "lean"), 0, 0, 0);
         glUniform1i(U(pSprite_, "objects"), 0); glUniform1i(U(pSprite_, "colors"), 1);
         bind(0, tObjects_); bind(1, tColors_);
         glBindVertexArray(vaSprite_);
@@ -730,6 +779,6 @@ bool StageGl::draw(int width, int height, const StageLook& look) {
     glUseProgram(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glActiveTexture(GL_TEXTURE0);
-    while (glGetError() != GL_NO_ERROR) { }
+    for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) { char t[60]; std::snprintf(t, sizeof t, "drawing error %x in %s", e, look.poly ? "cartoon" : "HD-2D"); if (!erred_) say(t); erred_ = true; }
     return true;
 }
