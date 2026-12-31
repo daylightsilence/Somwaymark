@@ -1685,13 +1685,18 @@ void decode(const uint8_t* video, uint32_t base, uint32_t second, int count, int
     }
 }
 // Text boxes ($1C00) and battle panels ($7800) have tile maps of their own, and neither the second layer nor sprites.
-bool panel(const WaymarkView* v, int y) { return v->mode[y] != 1 || v->map1[y] == 0x1C00 || v->map1[y] == 0x7800 || !(v->shown[y] & 0x12); }
+// In rooms full of mist only the mist is on the main screen; the world comes through it from the other one.
+bool misty(const WaymarkView* v, int y) { return (v->shown[y] & 0x16) == 0x04 && (v->math[y] & 0x04) && !(v->math[y] & 0x80) && (v->how[y] & 0x32) == 0x02; }
+bool panel(const WaymarkView* v, int y) { return v->mode[y] != 1 || v->map1[y] == 0x1C00 || v->map1[y] == 0x7800 || !(v->shown[y] & 0x12 || misty(v, y)); }
 int wrap(int d, int size) { d &= size - 1; return d >= size / 2 ? d - size : d; }
 }  // namespace
 
 void Stage::frame(StageGame& game, const uint8_t* r, const WaymarkView* v, const uint16_t* picture, int w, int h, const std::vector<StageMark>& marks) {
     const bool ok = wanted && r && v && v->version == WAYMARK_VIEW && compose(game, r, v, picture, w, h, marks);
     if (!wanted) { why_ = "off"; spot_ = -1; }
+    // The game redraws its panels in a frame or two. That is no reason to leave the scene and come back.
+    if (!ok && wanted && good_ > 0 && held_ < 3 && !std::strcmp(why_, "no world in the picture")) { held_++; return; }
+    held_ = 0;
     good_ = ok ? std::min(good_ + 1, 10) : 0;
     std::lock_guard<std::mutex> l(m_);
     work_.on = good_ >= 1;
@@ -1719,6 +1724,8 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     // Lines of the world; the others are panels and text boxes, which use a map of their own.
     int first = -1, lines = 0;
     for (int y = 0; y < 224; y++) if (!panel(v, y)) { if (first < 0) first = y; lines++; }
+    const bool mist = first >= 0 && misty(v, first);
+    if (mist) now.third = 1;
     if (first < 0 || lines < 60) { why_ = "no world in the picture"; return false; }
     if (field && v->bright[first] == 15) spot_ = int64_t(now.place) << 16 | (std::max(0, int(now.camX)) / 192 & 255) << 8 | (std::max(0, int(now.camY)) / 160 & 255);
 
@@ -1857,6 +1864,11 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     };
     tint(1, f.addBg, f.halfBg);
     tint(0x10, f.addObj, f.halfObj);
+    if (mist) {                                    // only the mist is tinted; the room is seen through it
+        for (int i = 0; i < 3; i++) f.addBg[i] = f.addObj[i] = 0;
+        f.halfBg = f.halfObj = 1;
+        f.bright *= 0.92f; f.addBg[0] += 0.020f; f.addBg[1] += 0.024f; f.addBg[2] += 0.034f;
+    }
 
     // ---- sprites ----
     struct Part { int x, y, size, tile, palette, flip, owner, level; };

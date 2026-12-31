@@ -117,6 +117,7 @@ private:
     int third_ = 0;
     struct Smooth { std::vector<float> high; std::vector<uint32_t> picture; };
     std::map<uint64_t, Smooth> smooth_;            // the cartoon style: poses that are ready
+    int held_ = 0;                                 // frames without a world in them that were passed over
     int astray_ = 0;                               // frames of a fight with the layers apart
     struct Known { int id; float x, y, z; int hidden, below; bool shown, placed; };      // people and things of the last picture
     std::vector<Known> people_;
