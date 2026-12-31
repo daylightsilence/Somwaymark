@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -40,6 +41,10 @@ struct StageFrame {
     float bright = 1, addBg[3] = {}, halfBg = 1, addObj[3] = {}, halfObj = 1;
     float camX = 0, camY = 0, focusX = 0, focusY = 0, focusZ = 0;
     std::vector<StageSpriteVertex> sprites;        // triangles; the fronts, then from `edges` on what gives them depth
+    static constexpr int ATLAS = 1024;
+    std::vector<uint32_t> figures;                 // the cartoon style: smooth pictures of the figures, RGB and relief
+    std::vector<StageSpriteVertex> figs;           // where they stand; u, v: in that picture
+    int figureRows = 0;
     size_t edges = 0, tops = 0;                    // from `tops` on: over everything else, like the numbers of a fight
     std::vector<StageMark> marks;
     std::vector<uint32_t> flat;                    // 256 x 224, RGBA: text and panels, drawn on top
@@ -79,7 +84,7 @@ class Stage {
 public:
     static Stage& get();
     bool wanted = false;                           // set on the emulation thread
-    std::atomic<bool> solid{false};                // figures with a round body, for the polygon style
+    std::atomic<bool> solid{false};                // smooth figures with a relief, for the cartoon style
     void reset();                                  // another game or state
     void moved() { camKnown_ = false; people_.clear(); }            // went back in time
     // After a frame. picture: 256 x 224 before markers were drawn on it.
@@ -110,6 +115,8 @@ private:
     float camX_ = 0, camY_ = 0, ground_ = 0;
     int lastH_ = 0, lastV_ = 0;
     int third_ = 0;
+    struct Smooth { std::vector<float> high; std::vector<uint32_t> picture; };
+    std::map<uint64_t, Smooth> smooth_;            // the cartoon style: poses that are ready
     int astray_ = 0;                               // frames of a fight with the layers apart
     struct Known { int id; float x, y, z; int hidden, below; bool shown, placed; };      // people and things of the last picture
     std::vector<Known> people_;

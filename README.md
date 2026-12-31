@@ -23,8 +23,8 @@ For every game: IPS and BPS mods, save states, fast forward, rewind, a CRT filte
 ## The 3D world
 
 In the menu under **Mods**. The places you walk through are rebuilt in 3D, each time you play, from the map, wall and sprite data the game
-itself keeps in memory. There are two styles: HD-2D keeps the pixels, polygon (an experiment) turns everything into plain lit shapes
-with solid figures. World maps, menus and places with a background that moves by itself stay in 2D, and so do the battles of Lufia II.
+itself keeps in memory. There are two styles: HD-2D keeps the pixels, cartoon repaints everything with smooth colours,
+two-tone light and ink outlines. World maps, menus and places with a background that moves by itself stay in 2D, and so do the battles of Lufia II.
 `core/patch.sh` adds a read-only look at the video chip to the Snes9x core for it.
 
 ## Good to know

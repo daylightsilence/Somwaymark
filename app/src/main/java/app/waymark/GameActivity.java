@@ -481,8 +481,8 @@ public final class GameActivity extends Activity implements PadView.Listener {
         if (canDeep) {
             boolean on = prefs.getBoolean("stage", false), poly = prefs.getBoolean("stagePoly", false);
             Ui.add(l, Ui.toggle(this, "3D world, HD-2D style (test version)", on && !poly, v -> { prefs.edit().putBoolean("stagePoly", false).apply(); put("stage", v); refreshMenu(); }), 8);
-            Ui.add(l, Ui.toggle(this, "3D world, polygon style (experiment)", on && poly, v -> { prefs.edit().putBoolean("stagePoly", v).apply(); put("stage", v); refreshMenu(); }), 4);
-            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. HD-2D keeps the pixels, polygon turns everything into plain lit shapes with solid figures. The world map, menus and places with a moving background stay in 2D" + ("Lufia II".equals(Native.gameName()) ? ", and so do battles." : "."));
+            Ui.add(l, Ui.toggle(this, "3D world, cartoon style (test version)", on && poly, v -> { prefs.edit().putBoolean("stagePoly", v).apply(); put("stage", v); refreshMenu(); }), 4);
+            note(l, "Rebuilds the places you walk through in 3D from the game's own graphics. HD-2D keeps the pixels. Cartoon repaints everything with smooth colours, two-tone light and ink outlines. The world map, menus and places with a moving background stay in 2D" + ("Lufia II".equals(Native.gameName()) ? ", and so do battles." : "."));
             if (prefs.getBoolean("stage", false)) {
                 Ui.add(l, Ui.toggle(this, "Soft distance, glow and warm light", prefs.getBoolean("stageBlur", true), v -> put("stageBlur", v)), 4);
                 Ui.add(l, Ui.toggle(this, "Sunlight, lens flare, bloom and particles", prefs.getBoolean("stageFlair", true), v -> put("stageFlair", v)), 4);

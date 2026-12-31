@@ -1966,6 +1966,8 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     struct Place { float x0, y0, x1, y1, depth; };
     std::vector<Place> placed;                      // the figures so far
     const bool round = solid;
+    f.figs.clear(); f.figureRows = 0;
+    int atX = 0, atY = 0, rowH = 0;                // where the next figure goes in their common picture
     auto face = [](std::vector<StageSpriteVertex>& to, const StageSpriteVertex& a, const StageSpriteVertex& b, const StageSpriteVertex& c, const StageSpriteVertex& d) { to.insert(to.end(), {a, b, c, a, c, d}); };
     std::vector<Known> people;
     std::vector<int> who(size_t(320 * 320));        // per group: which pixel of which tile is seen at a place; -1: none
@@ -2044,45 +2046,107 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
         auto X = [&](int x) { return camX + float(x); };
         auto Z = [&](int y) { return z + foot[g] - float(y); };
         auto next = [](int a, int b, int step) { return a >= 0 && b >= 0 && (b - a == step); };
-        if (round && role[g] == 0) {
-            // A solid figure: as thick as it is far from the outline, like something made of clay.
-            constexpr int THICK = 6;
-            std::vector<uint8_t> far(size_t((gw + 2) * (gh + 2)), 0);
-            const int fw = gw + 2;
-            for (int i = 0; i < (gw + 2) * (gh + 2); i++) far[size_t(i)] = who[size_t(i)] >= 0 ? 99 : 0;
-            for (int j = 1; j <= gh; j++) for (int i = 1; i <= gw; i++) { uint8_t& d = far[size_t(j * fw + i)]; if (d) d = uint8_t(std::min({int(d), far[size_t(j * fw + i - 1)] + 2, far[size_t((j - 1) * fw + i)] + 2, far[size_t((j - 1) * fw + i - 1)] + 3, far[size_t((j - 1) * fw + i + 1)] + 3})); }
-            for (int j = gh; j > 0; j--) for (int i = gw; i > 0; i--) { uint8_t& d = far[size_t(j * fw + i)]; if (d) d = uint8_t(std::min({int(d), far[size_t(j * fw + i + 1)] + 2, far[size_t((j + 1) * fw + i)] + 2, far[size_t((j + 1) * fw + i + 1)] + 3, far[size_t((j + 1) * fw + i - 1)] + 3})); }
-            // Evened out twice, or every pixel would catch the light in its own way.
-            std::vector<float> high(far.size(), 0), soft(far.size(), 0);
-            for (size_t i = 0; i < far.size(); i++) { const float t = 1 - std::min(1.f, float(far[i]) / 2 / float(THICK)); high[i] = float(THICK) * std::sqrt(1 - t * t); }
-            for (int pass = 0; pass < 2; pass++) {
-                for (int j = 1; j <= gh; j++) for (int i = 1; i <= gw; i++) if (far[size_t(j * fw + i)]) {
-                    float sum = 0;
-                    for (int e = 0; e < 9; e++) sum += high[size_t((j + e / 3 - 1) * fw + i + e % 3 - 1)];
-                    soft[size_t(j * fw + i)] = sum / 9;
+        bool drawn_ = false;
+        if (round && role[g] != 2) {
+            // The cartoon style: the figure is put together, enlarged four times with smooth outlines, and gets a
+            // relief for the light, as deep as it is far from its outline.
+            constexpr int N = 4, RIM = 1;
+            const int fw = gw + 2, tw = (gw + RIM * 2) * N, th = (gh + RIM * 2) * N;
+            if (atX + tw > StageFrame::ATLAS) { atX = 0; atY += rowH; rowH = 0; }
+            if (tw <= StageFrame::ATLAS && atY + th <= StageFrame::ATLAS) {
+                drawn_ = true;
+                std::vector<int> small(size_t(fw * (gh + 2)), -1);
+                for (int j = 0; j < gh; j++) for (int i = 0; i < gw; i++) {
+                    const int c = who[size_t((j + 1) * fw + i + 1)];
+                    if (c >= 0) small[size_t((j + 1) * fw + i + 1)] = (c >> 16) * 16 + objects_[size_t((c >> 8 & 255) * 128 + (c & 255))];
                 }
-                high.swap(soft);
-            }
-            auto bulge = [&](int i, int j) {        // at a corner of the pixels
-                float sum = 0;
-                for (int e = 0; e < 4; e++) { const size_t k = size_t((j + 1 - e / 2) * fw + i + 1 - e % 2); if (!far[k]) return 0.f; sum += high[k]; }
-                return sum / 4;
-            };
-            for (int j = 0; j < gh; j++) for (int i = 0; i < gw; i++) {
-                const int c = who[size_t((j + 1) * fw + i + 1)];
-                if (c < 0) continue;
-                const float pal = float(c >> 16), u = float(c & 255) + 0.5f, v = float(c >> 8 & 255) + 0.5f;
-                const float h[4] = {bulge(i, j), bulge(i + 1, j), bulge(i + 1, j + 1), bulge(i, j + 1)}, l = X(x0 + i), r = X(x0 + i + 1), t = Z(y0 + j), b = Z(y0 + j + 1), m0 = y - 2;
-                for (int side = 0; side < 2; side++) {
-                    const float s = side ? -1.f : 1.f;
-                    face(side ? edges : f.sprites, {l, m0 + s * h[0], t, u, v, pal, ground}, {r, m0 + s * h[1], t, u, v, pal, ground}, {r, m0 + s * h[2], b, u, v, pal, ground}, {l, m0 + s * h[3], b, u, v, pal, ground});
+                // Most poses have been seen before.
+                uint64_t key = 1469598103934665603ull;
+                auto add = [&](uint64_t k) { key = (key ^ k) * 1099511628211ull; };
+                add(uint64_t(gw) << 20 | uint64_t(gh) << 4 | uint64_t(role[g]));
+                for (int c : small) add(c < 0 ? 0xFFFFFFull : uint64_t(c) << 16 | v->colors[128 + (c & 127)]);
+                if (smooth_.size() > 160) smooth_.clear();
+                Smooth& ready = smooth_[key];
+                std::vector<float>& far = ready.high;
+                const bool fresh = ready.picture.empty();
+                std::vector<int> big;
+                if (fresh) {
+                ready.picture.assign(size_t(tw * th), 0);
+                big = small;
+                int bw = fw, bh = gh + 2;
+                for (int pass = 0; pass < 2; pass++) {
+                    std::vector<int> two(size_t(bw * bh * 4));
+                    for (int j = 0; j < bh; j++) for (int i = 0; i < bw; i++) {
+                        const int e = big[size_t(j * bw + i)];
+                        const int u = j ? big[size_t((j - 1) * bw + i)] : e, d = j + 1 < bh ? big[size_t((j + 1) * bw + i)] : e, l = i ? big[size_t(j * bw + i - 1)] : e, r = i + 1 < bw ? big[size_t(j * bw + i + 1)] : e;
+                        int* o = &two[size_t(j * 2 * bw * 2 + i * 2)];
+                        const bool edge = u != d && l != r;
+                        o[0] = edge && l == u ? l : e; o[1] = edge && u == r ? r : e;
+                        o[bw * 2] = edge && l == d ? l : e; o[bw * 2 + 1] = edge && d == r ? r : e;
+                    }
+                    big.swap(two); bw *= 2; bh *= 2;
                 }
+                constexpr float THICK = 7;
+                std::vector<float> soft(small.size(), 0);
+                far.assign(small.size(), 0);
+                for (size_t i = 0; i < far.size(); i++) far[i] = small[i] >= 0 ? 99.f : 0.f;
+                for (int j = 1; j <= gh; j++) for (int i = 1; i <= gw; i++) { float& d = far[size_t(j * fw + i)]; if (d > 0) d = std::min({d, far[size_t(j * fw + i - 1)] + 1, far[size_t((j - 1) * fw + i)] + 1, far[size_t((j - 1) * fw + i - 1)] + 1.41f, far[size_t((j - 1) * fw + i + 1)] + 1.41f}); }
+                for (int j = gh; j > 0; j--) for (int i = gw; i > 0; i--) { float& d = far[size_t(j * fw + i)]; if (d > 0) d = std::min({d, far[size_t(j * fw + i + 1)] + 1, far[size_t((j + 1) * fw + i)] + 1, far[size_t((j + 1) * fw + i + 1)] + 1.41f, far[size_t((j + 1) * fw + i - 1)] + 1.41f}); }
+                for (auto& d : far) { const float t = 1 - std::min(1.f, d / THICK); d = role[g] ? 0 : std::sqrt(1 - t * t); }
+                for (int pass = 0; pass < 3; pass++) {
+                    for (int j = 1; j <= gh; j++) for (int i = 1; i <= gw; i++) {
+                        float sum = 0;
+                        for (int k = 0; k < 9; k++) sum += far[size_t((j + k / 3 - 1) * fw + i + k % 3 - 1)];
+                        soft[size_t(j * fw + i)] = sum / 9;
+                    }
+                    far.swap(soft);
+                }
+                }
+                auto high = [&](float px, float py) {       // in pixels from the first one of the border
+                    px = std::max(0.f, std::min(float(fw) - 1.01f, px)); py = std::max(0.f, std::min(float(gh) + 0.99f, py));
+                    const int i = int(px), j = int(py);
+                    const float a = px - float(i), b = py - float(j);
+                    return (far[size_t(j * fw + i)] * (1 - a) + far[size_t(j * fw + i + 1)] * a) * (1 - b) + (far[size_t((j + 1) * fw + i)] * (1 - a) + far[size_t((j + 1) * fw + i + 1)] * a) * b;
+                };
+                if (f.figures.size() != size_t(StageFrame::ATLAS * StageFrame::ATLAS)) f.figures.assign(size_t(StageFrame::ATLAS * StageFrame::ATLAS), 0);
+                const int bw = fw * N;
+                if (fresh) for (int j = 0; j < th; j++) for (int i = 0; i < tw; i++) {
+                    int c = big[size_t(j * bw + i)];
+                    const bool solid_ = c >= 0;
+                    // Beyond the outline the colour goes on, so that nothing dark or light bleeds in.
+                    for (int k = 0; k < 16 && c < 0; k++) {
+                        static const int8_t dx[16] = {1, -1, 0, 0, 1, 1, -1, -1, 2, -2, 0, 0, 2, 2, -2, -2}, dy[16] = {0, 0, 1, -1, 1, -1, 1, -1, 0, 0, 2, -2, 2, -2, 2, -2};
+                        const int x = i + dx[k], y_ = j + dy[k];
+                        if (x >= 0 && y_ >= 0 && x < tw && y_ < th) c = big[size_t(y_ * bw + x)];
+                    }
+                    uint32_t rgba = 0;
+                    if (c >= 0) {
+                        const int k = v->colors[128 + (c & 127)];
+                        rgba = uint32_t((k & 31) * 255 / 31) | uint32_t((k >> 5 & 31) * 255 / 31) << 8 | uint32_t((k >> 10 & 31) * 255 / 31) << 16;
+                        if (solid_) rgba |= uint32_t(std::min(255.f, 128 + 127 * high((float(i) + 0.5f) / N - 0.5f, (float(j) + 0.5f) / N - 0.5f))) << 24;
+                    }
+                    ready.picture[size_t(j * tw + i)] = rgba;
+                }
+                for (int j = 0; j < th; j++) std::memcpy(&f.figures[size_t((atY + j) * StageFrame::ATLAS + atX)], &ready.picture[size_t(j * tw)], size_t(tw) * 4);
+                // A surface that bulges with the relief.
+                int pal = 0;
+                for (auto& p : parts) if (p.owner == int(g)) pal = p.palette;
+                const float bulge = role[g] ? 0.f : 4.f;
+                for (int j = 0; j < gh + 2; j += 2) for (int i = 0; i < gw + 2; i += 2) {
+                    const int e = std::min(i + 2, gw + 2), w_ = std::min(j + 2, gh + 2);
+                    bool any = false;
+                    for (int q = std::max(0, j - 1); q < std::min(gh + 2, w_ + 1); q++) for (int k = std::max(0, i - 1); k < std::min(fw, e + 1); k++) any |= small[size_t(q * fw + k)] >= 0;
+                    if (!any) continue;
+                    auto at = [&](int k, int q) { return StageSpriteVertex{X(x0 - 1 + k), y + bulge * (high(float(k) - 0.5f, float(q) - 0.5f) - 0.5f), Z(y0 - 1 + q), float(atX + k * N), float(atY + q * N), float(pal), ground}; };
+                    face(f.figs, at(i, j), at(e, j), at(e, w_), at(i, w_));
+                }
+                atX += tw + 2; rowH = std::max(rowH, th + 2);
+                f.figureRows = std::min(StageFrame::ATLAS, atY + rowH);
             }
-            continue;
         }
         for (int py = y0; py < y1; py++) {
             for (int kind = 0; kind < 2; kind++)    // 0: the front, 1: upper edges
-                if (kind && role[g] == 2) break;
+                if (kind && (role[g] == 2 || drawn_)) break;
                 else for (int px = x0, from = x0, step = 0, open = 0; px <= x1; px++) {
                     const bool on = px < x1 && spot(px, py) >= 0 && (!kind || spot(px, py - 1) < 0);
                     bool goes = open && on;
@@ -2093,7 +2157,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
                     }
                     if (open && !goes) {
                         const int c = spot(from, py), n = px - from;
-                        const float pal = float((c >> 16) + kind * 8), v = float(c >> 8 & 255) + 0.5f, dir = n > 1 ? float(step) : 1.f;
+                        const float pal = float((c >> 16) + kind * 8 + (drawn_ ? 64 : 0)), v = float(c >> 8 & 255) + 0.5f, dir = n > 1 ? float(step) : 1.f;
                         const float u0 = float(c & 255) + (dir > 0 ? 0.001f : 0.999f), u1 = u0 + dir * (float(n) - 0.002f);
                         if (kind) face(edges, {X(from), y - deep, Z(py), u0, v, pal, ground}, {X(px), y - deep, Z(py), u1, v, pal, ground}, {X(px), y, Z(py), u1, v, pal, ground}, {X(from), y, Z(py), u0, v, pal, ground});
                         else face(role[g] == 2 ? tops : f.sprites, {X(from), y, Z(py), u0, v, pal, ground}, {X(px), y, Z(py), u1, v, pal, ground}, {X(px), y, Z(py + 1), u1, v, pal, ground}, {X(from), y, Z(py + 1), u0, v, pal, ground});
@@ -2102,7 +2166,7 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
                     if (on && !open) { open = 1; from = px; step = 0; }
                 }
         }
-        if (role[g] != 2) for (int side = -1; side <= 1; side += 2) for (int px = x0; px < x1; px++) for (int py = y0; py < y1; py++) {
+        if (role[g] != 2 && !drawn_) for (int side = -1; side <= 1; side += 2) for (int px = x0; px < x1; px++) for (int py = y0; py < y1; py++) {
             const int c = spot(px, py);
             if (c < 0 || spot(px + side, py) >= 0) continue;
             const float E = X(side < 0 ? px : px + 1), pal = float((c >> 16) + 16), u = float(c & 255) + 0.5f, v = float(c >> 8 & 255) + 0.5f;
