@@ -1738,7 +1738,13 @@ bool Stage::compose(StageGame& game, const uint8_t* r, const WaymarkView* v, con
     if (field && now.apart) apart_.insert(now.place);
     if (field && !now.under && (wrap(v->h1[first] - v->h2[first], 256) || wrap(v->v1[first] - v->v2[first], 256))) apart_.insert(now.place);
     // Once is enough: going back and forth between both ways of drawing in one place would only irritate.
-    if (field && apart_.count(now.place)) { why_ = "layers move apart here"; return false; }
+    // In a fight as well: a large boss, such as the Guardian, is painted on one of the layers and moves with it.
+    if (!field) {
+        const bool off = !now.under && (wrap(v->h1[first] - v->h2[first], 256) || wrap(v->v1[first] - v->v2[first], 256));
+        astray_ = off ? astray_ + 1 : 0;           // for a moment only, that is an effect
+        if (astray_ > 12) apart_.insert(place_);
+    } else astray_ = 0;
+    if (apart_.count(place_)) { why_ = "layers move apart here"; return false; }
 
     // The camera: memory may already be one frame ahead of the picture, the scroll registers are not.
     const int hs = v->h1[first], vs = v->v1[first];

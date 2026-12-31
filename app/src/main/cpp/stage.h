@@ -110,6 +110,7 @@ private:
     float camX_ = 0, camY_ = 0, ground_ = 0;
     int lastH_ = 0, lastV_ = 0;
     int third_ = 0;
+    int astray_ = 0;                               // frames of a fight with the layers apart
     struct Known { int id; float x, y, z; int hidden, below; bool shown, placed; };      // people and things of the last picture
     std::vector<Known> people_;
     std::vector<StageActor> roster_;               // who was there when a fight began

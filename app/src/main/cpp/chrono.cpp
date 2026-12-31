@@ -687,6 +687,7 @@ void Chrono::stageNow(const uint8_t* r, int known, StageNow& n) {
     n.place = place(r);
     n.field = r[0x503] == 0xC0 && n.place < WORLD;
     if (!n.field && !(r[0x503] == 0xD1 && n.place == known)) { n.why = "not in a place on foot"; return; }
+    n.under = b(0x360000 + 14 * size_t(n.place) + 1) == 24;       // the Black Omen: machinery below the floor
     if (!n.field) return;                           // a fight uses the memory of the map for other things
     n.raw.assign(r + 0x3000, r + 0xC000);
     for (size_t a : {0xBCB, 0xBCD, 0xBCF, 0xBD1}) {
@@ -701,7 +702,6 @@ void Chrono::stageNow(const uint8_t* r, int known, StageNow& n) {
     // A sky or a deep cave behind these places moves by itself.
     static const int APART[] = {0x1C, 0x5A, 0x64, 0x65, 0x6B, 0x7E, 0xA5, 0xAD, 0xB0, 0xB3, 0x12D, 0x15B, 0x16A, 0x16B, 0x16C, 0x16D, 0x16E, 0x16F, 0x179, 0x1A0, 0x1A6, 0x1A7, 0x1B0, 0x1BE, 0x1BF, 0x1C1, 0x1D3, 0x1E1, 0x1ED};
     for (int p : APART) n.apart |= n.place == p;
-    n.under = b(0x360000 + 14 * size_t(n.place) + 1) == 24;       // the Black Omen: machinery below the floor
     const size_t lead = r[0x197];
     if (lead < 0x80) { n.lead = true; n.leadX = w16(r, 0x1800 + lead) / 16.f; n.leadY = w16(r, 0x1880 + lead) / 16.f; }
     auto near = [](int v) { v &= 0x1FF; return v >= 256 ? v - 512 : v; };
